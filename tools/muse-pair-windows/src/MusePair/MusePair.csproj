@@ -14,7 +14,7 @@
     <Nullable>enable</Nullable>
     <!-- Self-contained single-file is a CI publish decision, not a project
          default, so a plain `dotnet build`/`dotnet run` stays fast:
-           dotnet publish -r win-x64 --self-contained true \
+           dotnet publish -r win-x64 (self-contained) \
              -p:PublishSingleFile=true
          No trimming: WinRT projections and reflection-free code do not need
          the risk for a one-shot pairing helper. -->
