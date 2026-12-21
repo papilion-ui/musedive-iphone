@@ -12,17 +12,17 @@ import org.junit.Test;
 /**
  * The app operation policy's defaults and refusals. These are the settings a main
  * phone ships with, so the defaults themselves are pinned here, not only the logic
- * around them: KakaoTalk off, finance/auth blocked, escapes always open.
+ * around them: both allowances off (KakaoTalk and finance/auth blocked), escapes always open.
  */
 public class AppPolicyTests {
 
     private static final String BANK = "com.kbstar.kbbank";
     private static final String SETTINGS = "com.android.settings";
 
-    @Test public void defaultsAreKakaoOffFinanceBlocked() {
+    @Test public void defaultsAreBothAllowancesOff() {
         AppPolicy p = AppPolicy.defaults();
         assertFalse(p.kakaoAllowed);
-        assertTrue(p.financeBlocked);
+        assertFalse(p.financeAllowed);
         assertTrue(p.extraBlocked.isEmpty());
         assertTrue(p.isBlocked(AppPolicy.KAKAOTALK, false));
         assertTrue(p.isBlocked(BANK, false));
@@ -40,7 +40,7 @@ public class AppPolicyTests {
     }
 
     @Test public void kakaoOnAllowsKakaoTalkOnly() {
-        AppPolicy p = new AppPolicy(true, true, Collections.emptySet());
+        AppPolicy p = new AppPolicy(true, false, Collections.emptySet());
         assertNull(p.refusalCode("phone.screen", AppPolicy.KAKAOTALK, false));
         assertNull(p.refusalCode("phone.tap", AppPolicy.KAKAOTALK, false));
         // KakaoBank and KakaoPay are finance, not KakaoTalk; the toggle is not theirs.
@@ -65,15 +65,15 @@ public class AppPolicyTests {
         assertFalse(p.isBlocked("com.android.chrome", false));
     }
 
-    @Test public void financeOffOpensFinanceButNotKakao() {
-        AppPolicy p = new AppPolicy(false, false, Collections.emptySet());
+    @Test public void financeOnOpensFinanceButNotKakao() {
+        AppPolicy p = new AppPolicy(false, true, Collections.emptySet());
         assertNull(p.refusalCode("phone.screen", BANK, false));
         assertEquals("app_policy_blocked:com.kakao.talk",
                 p.refusalCode("phone.screen", AppPolicy.KAKAOTALK, false));
     }
 
     @Test public void extraListAlwaysBlocksAndWinsOverToggles() {
-        AppPolicy p = new AppPolicy(true, false,
+        AppPolicy p = new AppPolicy(true, true,
                 AppPolicy.parseExtra(" com.example.bank ,com.kakao.talk,, "));
         assertEquals(2, p.extraBlocked.size());
         assertTrue(p.isBlocked("com.example.bank", false));
@@ -100,7 +100,7 @@ public class AppPolicyTests {
     }
 
     @Test public void ownPackageIsOffLimitsRemotelyButNotToALocalTest() {
-        AppPolicy p = new AppPolicy(true, false, Collections.emptySet());
+        AppPolicy p = new AppPolicy(true, true, Collections.emptySet());
         // Even with everything else open: a remote command cannot tap the toggles.
         assertEquals("app_policy_blocked:" + AppPolicy.OWN_PACKAGE,
                 p.refusalCode("phone.tap", AppPolicy.OWN_PACKAGE, false));

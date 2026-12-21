@@ -364,14 +364,14 @@ public final class MainActivity extends Activity {
                 Ui.row(this, 4));
 
         Switch finance = new Switch(this);
-        finance.setText(s("금융·인증 앱 차단 (기본 켜짐)", "Block finance/auth apps (on by default)"));
+        finance.setText(s("금융·인증 앱 조작 허용 (기본 꺼짐)", "Allow finance/auth apps (off by default)"));
         finance.setTextSize(15);
         finance.setTextColor(Ui.ink(this));
-        finance.setChecked(policy.financeBlocked);
+        finance.setChecked(policy.financeAllowed);
         box.addView(finance, Ui.row(this, 10));
         box.addView(Ui.caption(this, s(
-                "알려진 한국 은행·카드·증권·토스·PASS·삼성페이 등을 막습니다. 목록은 최선을 다한 것일 뿐 완전하지 않습니다 — 목록에 없는 앱이나 일반 앱 안의 금융 화면(예: 네이버 안 네이버페이)은 못 잡으니, 아는 앱은 아래에 직접 더하세요.",
-                "Blocks known Korean banks, cards, brokerages, Toss, PASS and Samsung Pay. Best-effort, not complete: an unlisted app, or a finance screen inside a general app, is not caught - add packages you know below.")),
+                "꺼져 있으면 알려진 한국 은행·카드·증권·토스·PASS·삼성페이 등을 막습니다. 켜면 읽고 조작할 수 있습니다. 목록은 최선을 다한 것일 뿐 완전하지 않습니다 — 목록에 없는 앱이나 일반 앱 안의 금융 화면(예: 네이버 안 네이버페이)은 못 잡으니, 아는 앱은 아래에 직접 더하세요.",
+                "Off, known Korean banks, cards, brokerages, Toss, PASS and Samsung Pay are blocked; on, Muse may read and operate them. Best-effort, not complete: an unlisted app, or a finance screen inside a general app, is not caught - add packages you know below.")),
                 Ui.row(this, 4));
 
         EditText extra = Ui.field(this,

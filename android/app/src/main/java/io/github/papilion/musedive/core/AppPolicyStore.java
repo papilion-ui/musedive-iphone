@@ -17,7 +17,7 @@ public final class AppPolicyStore {
 
     private static final String PREFS = "settings";
     private static final String KAKAO = "policy_kakao_allowed";
-    private static final String FINANCE = "policy_finance_blocked";
+    private static final String FINANCE = "policy_finance_allowed";
     private static final String EXTRA = "policy_extra_blocked";
 
     private AppPolicyStore() {}
@@ -28,7 +28,7 @@ public final class AppPolicyStore {
         AppPolicy d = AppPolicy.defaults();
         return new AppPolicy(
                 prefs.getBoolean(KAKAO, d.kakaoAllowed),
-                prefs.getBoolean(FINANCE, d.financeBlocked),
+                prefs.getBoolean(FINANCE, d.financeAllowed),
                 AppPolicy.parseExtra(prefs.getString(EXTRA, "")));
     }
 
@@ -39,11 +39,11 @@ public final class AppPolicyStore {
     }
 
     /** Settings screen only. */
-    public static void save(Context ctx, boolean kakaoAllowed, boolean financeBlocked,
+    public static void save(Context ctx, boolean kakaoAllowed, boolean financeAllowed,
                             String extraText) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(KAKAO, kakaoAllowed)
-                .putBoolean(FINANCE, financeBlocked)
+                .putBoolean(FINANCE, financeAllowed)
                 .putString(EXTRA, extraText == null ? "" : extraText.trim())
                 .apply();
     }

@@ -17,8 +17,9 @@ import java.util.Set;
  *
  * <p>Defaults are for a main phone, not a test device: KakaoTalk is <b>off</b> until
  * the user turns it on (automation can get a Kakao account restricted, and KakaoPay
- * lives inside KakaoTalk), and known Korean finance/auth apps are <b>blocked</b>
- * until the user turns that off. Blocked means blocked both ways: no taps, typing or
+ * lives inside KakaoTalk), and known Korean finance/auth apps are <b>off</b> too
+ * (blocked) until the user allows them. Both toggles point the same way — allow —
+ * and both ship off, so off always means blocked. Blocked means blocked both ways: no taps, typing or
  * keys, and no screen reading either — neither texts nor a screenshot.
  *
  * <p>The finance list is best-effort and representative, not complete. It holds
@@ -71,21 +72,21 @@ public final class AppPolicy {
     }
 
     public final boolean kakaoAllowed;
-    public final boolean financeBlocked;
+    public final boolean financeAllowed;
     /** Extra packages the user named; blocked whatever the toggles say. */
     public final Set<String> extraBlocked;
 
-    public AppPolicy(boolean kakaoAllowed, boolean financeBlocked, Set<String> extraBlocked) {
+    public AppPolicy(boolean kakaoAllowed, boolean financeAllowed, Set<String> extraBlocked) {
         this.kakaoAllowed = kakaoAllowed;
-        this.financeBlocked = financeBlocked;
+        this.financeAllowed = financeAllowed;
         this.extraBlocked = extraBlocked == null
                 ? Collections.emptySet()
                 : Collections.unmodifiableSet(new LinkedHashSet<>(extraBlocked));
     }
 
-    /** KakaoTalk off, finance/auth blocked, nothing extra. */
+    /** Both allowances off (KakaoTalk and finance/auth blocked), nothing extra. */
     public static AppPolicy defaults() {
-        return new AppPolicy(false, true, Collections.emptySet());
+        return new AppPolicy(false, false, Collections.emptySet());
     }
 
     /** Comma-separated package names as typed in settings; blanks dropped, case kept. */
@@ -115,7 +116,7 @@ public final class AppPolicy {
         if (extraBlocked.contains(pkg)) return true;
         if (OWN_PACKAGE.equals(pkg)) return !localTest;
         if (KAKAOTALK.equals(pkg)) return !kakaoAllowed;
-        return financeBlocked && isFinance(pkg);
+        return !financeAllowed && isFinance(pkg);
     }
 
     /** Actions that are always allowed, so a blocked app is never a trap. */
