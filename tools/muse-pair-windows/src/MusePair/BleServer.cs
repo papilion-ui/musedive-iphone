@@ -49,6 +49,7 @@ internal sealed class BleServer
 
     public async Task<int> RunAsync(TimeSpan timeout, CancellationToken cancel)
     {
+        Console.WriteLine("[3/4] GATT 서비스를 만듭니다…");
         GattServiceProviderResult result =
             await GattServiceProvider.CreateAsync(Guid.Parse(BleConstants.ServiceUuid));
         if (result.Error != BluetoothError.Success)
@@ -58,6 +59,7 @@ internal sealed class BleServer
             Console.Error.WriteLine("정책 차단, NotSupported면 주변기기 역할 미지원입니다.");
             return 1;
         }
+        Console.WriteLine("[3/4] GATT 서비스 생성 완료.");
         _provider = result.ServiceProvider;
         _provider.AdvertisementStatusChanged += OnAdvertisementStatusChanged;
 
@@ -75,6 +77,7 @@ internal sealed class BleServer
             return 1;
         }
         rxResult.Characteristic.WriteRequested += OnWriteRequested;
+        Console.WriteLine("[3/4] RX 특성 완료.");
 
         var txParams = new GattLocalCharacteristicParameters
         {
@@ -92,6 +95,7 @@ internal sealed class BleServer
         _tx = txResult.Characteristic;
         _tx.ReadRequested += OnReadRequested;
         _tx.SubscribedClientsChanged += OnSubscribedClientsChanged;
+        Console.WriteLine("[3/4] TX 특성 완료. 광고를 시작합니다…");
 
         _provider.StartAdvertising(new GattServiceProviderAdvertisingParameters
         {
@@ -100,7 +104,7 @@ internal sealed class BleServer
         });
 
         Console.WriteLine();
-        Console.WriteLine("광고 중입니다. 폰의 Muse 앱에서:");
+        Console.WriteLine("[4/4] 광고 시작 완료. 폰의 Muse 앱에서:");
         Console.WriteLine("  1. 커뮤니티 기기를 허용합니다.");
         Console.WriteLine($"  2. 목록에서 이 PC({Environment.MachineName})를 고릅니다.");
         Console.WriteLine("  3. \"Use current connection\"을 누릅니다.");
@@ -132,6 +136,7 @@ internal sealed class BleServer
     private void OnAdvertisementStatusChanged(
         GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
+        Console.WriteLine($"광고 상태: {args.Status} (BluetoothError = {args.Error})");
         if (args.Status == GattServiceProviderAdvertisementStatus.Aborted)
         {
             Console.Error.WriteLine(
