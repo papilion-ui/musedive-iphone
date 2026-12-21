@@ -16,7 +16,7 @@ using Windows.Devices.Radios;
 
 internal static class Program
 {
-    public const string Version = "0.1.1";
+    public const string Version = "0.1.2";
 
     private static async Task<int> Main(string[] args)
     {
@@ -56,7 +56,7 @@ internal static class Program
     {
 
         string outPath = Path.Combine(AppContext.BaseDirectory, "muse-pairing.json");
-        int timeoutMinutes = 10;
+        int timeoutMinutes = 30;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -65,7 +65,7 @@ internal static class Program
                     Console.WriteLine(
                         "사용법: muse-pair [--out <경로>] [--timeout-minutes <분>]\n" +
                         "  --out               페어링 JSON 경로 (기본: 실행 폴더의 muse-pairing.json)\n" +
-                        "  --timeout-minutes   폰을 기다리는 시간 (기본 10)\n" +
+                        "  --timeout-minutes   폰을 기다리는 시간 (기본 30)\n" +
                         "SDK 토큰은 실행 중에 가려진 입력으로만 받습니다. 인자로 주지 마세요.");
                     return 0;
                 case "--out" when i + 1 < args.Length:

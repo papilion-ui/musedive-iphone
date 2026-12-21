@@ -40,6 +40,14 @@ internal sealed class BleServer
     private byte[] _lastTx = Array.Empty<byte>();
     private bool _verifying;
     private volatile bool _finished;
+    // 광고 상태: 실기기에서 시작 직후 Aborted가 먼저 오고 곧이어 Started가
+    // 오는 것이 확인됐다 (2026-12-21, MG-WIN). Aborted 하나로 종료하면
+    // Started가 와도 프로그램이 이미 끝나 광고가 꺼진다. 상태만 찍고,
+    // 잠시 안에 Started가 안 오면 제한 횟수만 다시 시작한다.
+    private readonly object _adLock = new();
+    private bool _adStarted;
+    private bool _adRetryRunning;
+    private bool _sawWrite;
 
     public BleServer(PairingSession session, string outPath)
     {
@@ -97,11 +105,7 @@ internal sealed class BleServer
         _tx.SubscribedClientsChanged += OnSubscribedClientsChanged;
         Console.WriteLine("[3/4] TX 특성 완료. 광고를 시작합니다…");
 
-        _provider.StartAdvertising(new GattServiceProviderAdvertisingParameters
-        {
-            IsConnectable = true,
-            IsDiscoverable = true,
-        });
+        StartAdvertising();
 
         Console.WriteLine();
         Console.WriteLine("[4/4] 광고 시작 완료. 폰의 Muse 앱에서:");
@@ -133,16 +137,81 @@ internal sealed class BleServer
 
     // ------------------------------------------------------------ WinRT 이벤트
 
+    private void StartAdvertising()
+    {
+        _provider?.StartAdvertising(new GattServiceProviderAdvertisingParameters
+        {
+            IsConnectable = true,
+            IsDiscoverable = true,
+        });
+    }
+
     private void OnAdvertisementStatusChanged(
         GattServiceProvider sender, GattServiceProviderAdvertisementStatusChangedEventArgs args)
     {
         Console.WriteLine($"광고 상태: {args.Status} (BluetoothError = {args.Error})");
-        if (args.Status == GattServiceProviderAdvertisementStatus.Aborted)
+        if (args.Status is GattServiceProviderAdvertisementStatus.Started
+            or GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData)
         {
+            lock (_adLock) _adStarted = true;
+            if (args.Status == GattServiceProviderAdvertisementStatus.StartedWithoutAllAdvertisementData)
+            {
+                Console.Error.WriteLine(
+                    "광고는 시작됐지만 데이터가 일부 빠졌습니다. 서비스 UUID가 빠졌으면");
+                Console.Error.WriteLine(
+                    "Muse 앱 목록에 안 뜰 수 있습니다 (기기 간 공유 등 시스템 광고 경합 의심).");
+            }
+            return;
+        }
+        if (args.Status != GattServiceProviderAdvertisementStatus.Aborted) return;
+        // 종료하지 않는다. 시작 직후 Aborted 뒤 Started가 오는 실기기 사례가
+        // 있다. 3초 안에 Started가 안 오면 다시 시작한다.
+        Console.WriteLine(
+            "광고가 중단됐다고 왔지만 종료하지 않습니다. Started가 뒤따라오는지 보고,");
+        Console.WriteLine("안 오면 자동으로 다시 시작합니다.");
+        lock (_adLock)
+        {
+            _adStarted = false;
+            if (_adRetryRunning) return;
+            _adRetryRunning = true;
+        }
+        _ = RetryAdvertisingAsync(args.Error);
+    }
+
+    private async Task RetryAdvertisingAsync(BluetoothError lastError)
+    {
+        try
+        {
+            for (int attempt = 1; attempt <= 5; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3));
+                lock (_adLock) { if (_adStarted) return; }
+                if (_finished || _done.Task.IsCompleted) return;
+                Console.WriteLine(
+                    $"광고 재시작 {attempt}/5 (직전 BluetoothError = {lastError})…");
+                try { _provider?.StopAdvertising(); } catch { /* 이미 멈춤 */ }
+                try
+                {
+                    StartAdvertising();
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(
+                        $"광고 재시작 실패: {ex.GetType().Name} (0x{ex.HResult:X8}) {ex.Message}");
+                }
+            }
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            lock (_adLock) { if (_adStarted) return; }
+            if (_finished || _done.Task.IsCompleted) return;
             Console.Error.WriteLine(
-                $"광고가 중단됐습니다 (Status = {args.Status}, BluetoothError = {args.Error}).");
-            Console.Error.WriteLine("블루투스가 꺼졌거나 다른 앱이 같은 서비스를 광고 중일 수 있습니다.");
+                $"광고를 5번 다시 시작해도 Started가 오지 않았습니다 (BluetoothError = {lastError}).");
+            Console.Error.WriteLine(
+                "블루투스가 꺼졌거나 다른 앱이 같은 서비스를 광고 중일 수 있습니다.");
             _done.TrySetResult(1);
+        }
+        finally
+        {
+            lock (_adLock) _adRetryRunning = false;
         }
     }
 
@@ -169,6 +238,7 @@ internal sealed class BleServer
         {
             if (_finished || _verifying) return;
             _centralId = null;
+            _sawWrite = false;
             _assembler.Reset();
             _session.Reset();
             lock (_txLock) _txQueue.Clear();
@@ -212,6 +282,11 @@ internal sealed class BleServer
         finally { deferral.Complete(); }
 
         // 응답을 먼저 끝내고, 처리는 게이트 안에서 순서대로.
+        if (packet is { Length: > 0 } && !_sawWrite)
+        {
+            _sawWrite = true;
+            Console.WriteLine($"폰의 첫 쓰기를 받았습니다 ({packet.Length}바이트). 페어링 메시지 처리 중입니다.");
+        }
         if (packet is { Length: > 0 })
             _ = ProcessPacketAsync(packet);
     }
@@ -248,7 +323,11 @@ internal sealed class BleServer
     private bool IsCentral(GattSession session)
     {
         string id = session.DeviceId.Id;
-        _centralId ??= id; // 첫 폰이 이긴다
+        if (_centralId == null)
+        {
+            _centralId = id; // 첫 폰이 이긴다
+            Console.WriteLine("폰 연결을 감지했습니다 (첫 GATT 요청).");
+        }
         return _centralId == id;
     }
 
@@ -269,6 +348,7 @@ internal sealed class BleServer
         {
             byte[]? message = _assembler.Feed(packet);
             if (message == null || _finished) return;
+            Console.WriteLine($"페어링 메시지 수신 ({message.Length}바이트, 내용은 표시하지 않음).");
             await Task.Delay(20); // Android판과 같은 작은 양보
             await SendAllAsync(_session.HandleMessage(message));
 
