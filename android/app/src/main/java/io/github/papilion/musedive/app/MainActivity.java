@@ -38,6 +38,7 @@ import io.github.papilion.musedive.core.AppPolicyStore;
 import io.github.papilion.musedive.core.AppState;
 import io.github.papilion.musedive.core.Json;
 import io.github.papilion.musedive.phone.MuseDiveAccessibilityService;
+import io.github.papilion.musedive.phone.TouchIndicator;
 import io.github.papilion.musedive.protocol.MuseBridge;
 import io.github.papilion.musedive.voice.RealtimeCall;
 import io.github.papilion.musedive.voice.TalkController;
@@ -254,9 +255,9 @@ public final class MainActivity extends Activity {
         head.setTextColor(canDraw && enabled ? 0xFF21854D : Ui.ink(this));
         box.addView(head);
         box.addView(Ui.caption(this, s(
-                "대기 중에만 다른 앱 위에 아바타가 떠 있습니다. 누르면 실시간 통화 시작·종료, 길게 누르면 정지입니다. Muse가 폰을 조작하는 동안에는 터치가 통과해 조작을 가리지 않습니다. 없어도 상시 알림으로 정지할 수 있습니다."
+                "대기 중에만 다른 앱 위에 아바타가 떠 있습니다. 누르면 실시간 통화 시작·종료, 길게 누르면 정지입니다. 끌면 놓은 자리에 그대로 있고(화면 밖으로만 안 나갑니다) 자리를 기억합니다. Muse가 폰을 조작하는 동안에는 터치가 통과해 조작을 가리지 않습니다. 없어도 상시 알림으로 정지할 수 있습니다."
                         + (canDraw ? "" : " 시스템의 \"다른 앱 위에 표시\" 허용이 필요합니다."),
-                "The avatar floats over other apps only while waiting. Tap for the realtime call, long-press to stop. While Muse is operating the phone it lets touches through. The persistent notification stops everything either way."
+                "The avatar floats over other apps only while waiting. Tap for the realtime call, long-press to stop. Drag it and it stays where you put it - only kept on screen - and remembers the place. While Muse is operating the phone it lets touches through. The persistent notification stops everything either way."
                         + (canDraw ? "" : " Needs the system \"display over other apps\" permission."))),
                 Ui.row(this, 4));
         if (!canDraw) {
@@ -272,6 +273,20 @@ public final class MainActivity extends Activity {
                     PilotService.setBubbleEnabled(this, !PilotService.bubbleEnabled(this));
                     showHome();
                 }), Ui.row(this, 8));
+
+        // Same row, same permission, separate switch: the ring is worth
+        // having even with the bubble off, and the bubble without the ring.
+        Switch touches = new Switch(this);
+        touches.setText(s("클릭 표시 (기본 켜짐)", "Show taps (on by default)"));
+        touches.setTextSize(15);
+        touches.setTextColor(Ui.ink(this));
+        touches.setChecked(TouchIndicator.enabled(this));
+        touches.setOnCheckedChangeListener((v, on) -> TouchIndicator.setEnabled(this, on));
+        box.addView(touches, Ui.row(this, 10));
+        box.addView(Ui.caption(this, s(
+                "Muse가 누르거나 길게 누르거나 스와이프하면 그 자리에 잠깐 동그라미가, 스와이프·스크롤은 경로가 뜹니다. 라벨로 누른 것도 표시됩니다. 터치는 그대로 통과해 조작을 방해하지 않고, 스크린샷 전에 지워져 사진에는 안 남습니다. 버블을 꺼도 \"다른 앱 위에 표시\" 권한만 있으면 보이며, 권한이 없으면 조용히 생략되고 조작은 그대로 됩니다.",
+                "A ring where Muse taps or long-presses, the path for a swipe or scroll, label taps included. Touches pass straight through it, it is cleared before any screenshot, and it works with the bubble off as long as \"display over other apps\" is allowed. Without that permission it is silently skipped and operation carries on.")),
+                Ui.row(this, 4));
         return box;
     }
 
