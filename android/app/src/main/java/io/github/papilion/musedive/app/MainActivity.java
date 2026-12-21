@@ -223,6 +223,7 @@ public final class MainActivity extends Activity {
 
 
         col.addView(bubbleRow(), Ui.row(this, 8));
+        col.addView(avatarRow(), Ui.row(this, 8));
 
         col.addView(Ui.monoLabel(this, "tools"), Ui.row(this, 24));
         col.addView(Ui.button(this, s("플랜 시험", "Plan test"), v -> showPlanTest()), Ui.row(this, 8));
@@ -267,6 +268,64 @@ public final class MainActivity extends Activity {
                     PilotService.setBubbleEnabled(this, !PilotService.bubbleEnabled(this));
                     showHome();
                 }), Ui.row(this, 8));
+        return box;
+    }
+
+    /** Checklist row 7: pick the avatar character, with previews. */
+    private View avatarRow() {
+        PixelAvatar.Character picked = PixelAvatar.selected(this);
+        LinearLayout box = Ui.moduleBox(this);
+        TextView head = new TextView(this);
+        head.setText("07  ●  " + s("아바타", "Avatar"));
+        head.setTextSize(16);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        head.setTextColor(Ui.ink(this));
+        box.addView(head);
+        box.addView(Ui.caption(this, s(
+                "메인 화면과 플로팅 버블에 쓰는 캐릭터입니다. 누르면 바로 바뀌고 저장됩니다. 런처 아이콘은 로보 다이버로 고정입니다.",
+                "The character on the main screen and the floating bubble. Tap to switch; it applies at once and is remembered. The launcher icon stays Robo Diver.")),
+                Ui.row(this, 4));
+        PixelAvatar.Character[] all = PixelAvatar.Character.values();
+        for (int r = 0; r < all.length; r += 2) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = r; i < Math.min(r + 2, all.length); i++) {
+                PixelAvatar.Character c = all[i];
+                boolean on = c == picked;
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                cell.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+                cell.setBackground(Ui.rounded(this, Ui.DISPLAY, 14,
+                        on ? Ui.ORANGE : Ui.border(this)));
+                cell.setContentDescription(c.displayName()
+                        + (on ? s(" (선택됨)", " (selected)") : ""));
+                PixelAvatar preview = new PixelAvatar(this);
+                preview.setCharacter(c);
+                preview.setReducedMotion(true);   // a still preview, not four animations
+                cell.addView(preview, new LinearLayout.LayoutParams(
+                        Ui.dp(this, 72), Ui.dp(this, 72)));
+                TextView name = new TextView(this);
+                name.setText((on ? "● " : "○ ") + c.displayName());
+                name.setTextSize(13);
+                name.setGravity(Gravity.CENTER);
+                name.setTextColor(on ? Ui.ORANGE : 0xFFFFFFFF);
+                cell.addView(name, Ui.row(this, 4));
+                cell.setClickable(true);
+                cell.setFocusable(true);
+                cell.setOnClickListener(v -> {
+                    PixelAvatar.save(this, c);
+                    if (avatarView != null) avatarView.setCharacter(c);
+                    PilotService.refreshAvatar();
+                    showHome();   // repaint the selection marks
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > r) lp.leftMargin = Ui.dp(this, 8);
+                line.addView(cell, lp);
+            }
+            box.addView(line, Ui.row(this, 8));
+        }
         return box;
     }
 

@@ -119,18 +119,58 @@ public class BubbleAvatarTests {
         assertEquals(3, PixelAvatar.frameAt(PixelAvatar.Mood.THINKING, 0, true).dots);
     }
 
-    @Test public void everyMoodDrawsADifferentHelmetOnTransparency() {
-        Set<Integer> pictures = new HashSet<>();
-        for (PixelAvatar.Mood mood : PixelAvatar.Mood.values()) {
-            int[] p = PixelAvatar.renderPixels(mood, PixelAvatar.frameAt(mood, 0, true));
-            assertEquals(64 * 64, p.length);
-            assertEquals(mood.name() + " corner", 0, p[0]);
-            // Shell above the visor, lamp on top in the mood's colour.
-            assertEquals(mood.name() + " shell", 0xFFD9D9D4, p[11 * 64 + 32]);
-            assertEquals(mood.name() + " lamp", PixelAvatar.lampColour(mood), p[3 * 64 + 32]);
-            pictures.add(Arrays.hashCode(p));
+    @Test public void everyCharacterDrawsSixDifferentMoodsOnTransparency() {
+        for (PixelAvatar.Character c : PixelAvatar.Character.values()) {
+            Set<Integer> pictures = new HashSet<>();
+            for (PixelAvatar.Mood mood : PixelAvatar.Mood.values()) {
+                int[] p = PixelAvatar.renderPixels(c, mood,
+                        PixelAvatar.frameAt(mood, 0, true));
+                assertEquals(64 * 64, p.length);
+                assertEquals(c + " " + mood + " corner", 0, p[0]);
+                int painted = 0;
+                for (int v : p) if (v != 0) painted++;
+                assertTrue(c + " " + mood + " painted " + painted, painted > 1500);
+                pictures.add(Arrays.hashCode(p));
+            }
+            // Thinking and error are derived variants; they must still differ
+            // from idle and from each other, for every character.
+            assertEquals(c.name(), PixelAvatar.Mood.values().length, pictures.size());
         }
-        assertEquals(PixelAvatar.Mood.values().length, pictures.size());
+    }
+
+    @Test public void avatarChoiceDefaultsToRoboDiverAndRoundTrips() {
+        assertEquals(PixelAvatar.Character.ROBO_DIVER, PixelAvatar.Character.fromKey(null));
+        assertEquals(PixelAvatar.Character.ROBO_DIVER, PixelAvatar.Character.fromKey("nope"));
+        assertEquals(4, PixelAvatar.Character.values().length);
+        for (PixelAvatar.Character c : PixelAvatar.Character.values()) {
+            assertEquals(c, PixelAvatar.Character.fromKey(c.key));
+        }
+        // The no-character overload is the default character.
+        assertTrue(Arrays.equals(
+                PixelAvatar.renderPixels(PixelAvatar.Mood.IDLE,
+                        PixelAvatar.frameAt(PixelAvatar.Mood.IDLE, 0, true)),
+                PixelAvatar.renderPixels(PixelAvatar.Character.ROBO_DIVER,
+                        PixelAvatar.Mood.IDLE,
+                        PixelAvatar.frameAt(PixelAvatar.Mood.IDLE, 0, true))));
+    }
+
+    @Test public void blinkAndSpeakingStepsActuallyChangeTheFace() {
+        for (PixelAvatar.Character c : PixelAvatar.Character.values()) {
+            PixelAvatar.Frame open = PixelAvatar.frameAt(PixelAvatar.Mood.IDLE, 0, true);
+            PixelAvatar.Frame shut = PixelAvatar.frameAt(PixelAvatar.Mood.IDLE, 0, true);
+            shut.blink = true;
+            assertFalse(c.name() + " blink", Arrays.equals(
+                    PixelAvatar.renderPixels(c, PixelAvatar.Mood.IDLE, open),
+                    PixelAvatar.renderPixels(c, PixelAvatar.Mood.IDLE, shut)));
+            Set<Integer> mouths = new HashSet<>();
+            for (int m = 0; m <= 3; m++) {
+                PixelAvatar.Frame f = PixelAvatar.frameAt(PixelAvatar.Mood.SPEAKING, 0, true);
+                f.mouth = m;
+                mouths.add(Arrays.hashCode(
+                        PixelAvatar.renderPixels(c, PixelAvatar.Mood.SPEAKING, f)));
+            }
+            assertTrue(c.name() + " mouth steps " + mouths.size(), mouths.size() >= 3);
+        }
     }
 
     @Test public void negativeTimeIsJustTheStart() {

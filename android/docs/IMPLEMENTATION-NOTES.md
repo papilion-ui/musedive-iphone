@@ -459,7 +459,11 @@ FGS 시작, 제조사 접근성·배터리 최적화, TTS ko-KR 데이터, SAF �
 - `app/OverlayBubble.java`: 56dp, 글자·패널 없음, 탭/길게가 인터페이스 전부.
   끌면 가까운 가장자리 스냅 + 자리 기억, 비포커스, `setTouchThrough`는
   표시 전용+흐리게. 권한 없으면 show()가 false (예외 없음).
-- `app/PixelAvatar.java`: 64×64 잠수 헬멧, **오리지널**. 공식 Jollybot 자산은
+- `app/PixelAvatar.java` + `app/AvatarSprites.java`: 64×64 캐릭터 4종(버블 다이버·
+  젤리·고래 잠수함·로보 다이버, 기본 로보 다이버, 설정 07에서 미리보기 선택·저장,
+  메인+버블 즉시 반영, 런처 아이콘은 로보 다이버 벡터 고정), **오리지널**. 대기·듣기·
+  말하기·작업은 스프라이트, 생각 중(생각 구름+점)·오류(X눈+물결 입+배지)는 캐릭터별
+  얼굴 좌표 변형. 공식 Jollybot 자산은
   Apache-2.0 대상 외다 — 업스트림도 저장소에 두지 않고 빌드 때 SDK에서
   `esp32/avatar/muse_pixel.c`를 받아 오며, THIRD_PARTY_NOTICES.md가 그 파일을
   SDK README 조건으로 분류한다. 같은 팔레트·표시 규칙(보간 없음, 화면에 있을 때만

@@ -10,9 +10,11 @@ import android.provider.Settings;
 import android.view.View;
 
 /**
- * A 64 x 64 pixel avatar, drawn for this port: a diving helmet with a black
- * visor for a face, a signal lamp on top and bubbles at the sides. MuseDive
- * dives; the helmet says so without a word.
+ * A 64 x 64 pixel avatar, drawn for this port, in four characters the user
+ * can pick between in the app: Bubble Diver, Jelly, Whale Submarine and Robo
+ * Diver (the default, and the launcher icon). The choice is stored and the
+ * main screen and the overlay bubble both follow it at once; the launcher
+ * icon stays Robo Diver either way. Sprites live in {@link AvatarSprites}.
  *
  * <p>Why not the standard avatar upstream shows: upstream does not keep it in
  * its repository either. ThirdParty/MusePixel/README.md fetches
@@ -22,9 +24,7 @@ import android.view.View;
  * the SDK's Jollybot avatar is outside Apache-2.0. Porting that C drawing to
  * Java would copy an asset whose licence is not the code's licence, and
  * fetching it would put a network step and an attribution question into every
- * build. So this is an original drawing in the same instrument palette
- * (docs/DESIGN.md: grey body, one black display, orange for the primary
- * signal, red for stop, green lamps), following the same display rules:
+ * build. So these are original drawings, following the same display rules:
  * 64 x 64, scaled without interpolation, animated at 25 frames a second only
  * while on screen, still per state when motion is reduced. The upstream
  * drawing code was not read for this.
@@ -37,10 +37,76 @@ public final class PixelAvatar extends View {
 
     public enum Mood { IDLE, LISTENING, THINKING, SPEAKING, WORKING, ERROR }
 
+    /**
+     * A pickable character: its sprite, plus where its eyes and mouth are, so
+     * blinking, the speaking mouth and the thinking/error variants land on the
+     * face of whichever character is showing. Backdrops are the colour behind
+     * the eyes / mouth, used to close an eye without leaving half of it.
+     */
+    public enum Character {
+        BUBBLE_DIVER("bubble-diver", "버블 다이버", "Bubble Diver",
+                AvatarSprites.BUBBLE_DIVER_KEYS, AvatarSprites.BUBBLE_DIVER_PALETTE,
+                AvatarSprites.BUBBLE_DIVER, 25, 39, 37, 42, 0xFFFFD9BE, 0xFFFFD9BE),
+        JELLY("jelly", "젤리", "Jelly",
+                AvatarSprites.JELLY_KEYS, AvatarSprites.JELLY_PALETTE,
+                AvatarSprites.JELLY, 25, 39, 31, 36, 0xFFE3C6FF, 0xFFE3C6FF),
+        WHALE("whale", "고래 잠수함", "Whale Submarine",
+                AvatarSprites.WHALE_KEYS, AvatarSprites.WHALE_PALETTE,
+                AvatarSprites.WHALE, 24, 40, 33, 38, 0xFF3B82C4, 0xFFFFF9EC),
+        ROBO_DIVER("robo-diver", "로보 다이버", "Robo Diver",
+                AvatarSprites.ROBO_DIVER_KEYS, AvatarSprites.ROBO_DIVER_PALETTE,
+                AvatarSprites.ROBO_DIVER, 26, 38, 28, 34, 0xFF0D2B3A, 0xFF0D2B3A);
+
+        static final Character DEFAULT = ROBO_DIVER;
+
+        final String key;
+        private final String ko, en, keys;
+        private final int[] palette;
+        private final String[][] sprites;
+        final int eyeL, eyeR, eyeY, mouthY, eyeBackdrop, mouthBackdrop;
+
+        Character(String key, String ko, String en, String keys, int[] palette,
+                String[][] sprites, int eyeL, int eyeR, int eyeY, int mouthY,
+                int eyeBackdrop, int mouthBackdrop) {
+            this.key = key; this.ko = ko; this.en = en; this.keys = keys;
+            this.palette = palette; this.sprites = sprites;
+            this.eyeL = eyeL; this.eyeR = eyeR; this.eyeY = eyeY; this.mouthY = mouthY;
+            this.eyeBackdrop = eyeBackdrop; this.mouthBackdrop = mouthBackdrop;
+        }
+
+        public String displayName() { return Ui.s(ko, en); }
+
+        /** Unknown or missing keys are the default, never a crash on an old pref. */
+        static Character fromKey(String key) {
+            for (Character c : values()) if (c.key.equals(key)) return c;
+            return DEFAULT;
+        }
+
+        int colour(char ch) {
+            int i = keys.indexOf(ch);
+            return i < 0 ? 0 : palette[i];
+        }
+    }
+
+    private static final String PREFS = "settings";
+    private static final String PREF_CHARACTER = "avatar_character";
+
+    /** The stored choice; Robo Diver until the user picks another. */
+    public static Character selected(Context ctx) {
+        return Character.fromKey(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PREF_CHARACTER, null));
+    }
+
+    public static void save(Context ctx, Character c) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(PREF_CHARACTER, c.key).apply();
+    }
+
     static final int GRID = 64;
     private static final long FRAME_MS = 40;   // 25 fps, as the style sheet asks
 
     private Mood mood = Mood.IDLE;
+    private Character character;
     private long moodSince = SystemClock.uptimeMillis();
     private Boolean reducedOverride;
     private final Bitmap bitmap = Bitmap.createBitmap(GRID, GRID, Bitmap.Config.ARGB_8888);
@@ -49,6 +115,7 @@ public final class PixelAvatar extends View {
 
     public PixelAvatar(Context context) {
         super(context);
+        character = selected(context);
         paint.setFilterBitmap(false);   // pixels stay square
         paint.setAntiAlias(false);
         setContentDescription(label(mood));
@@ -64,6 +131,16 @@ public final class PixelAvatar extends View {
 
     public Mood mood() {
         return mood;
+    }
+
+    public void setCharacter(Character c) {
+        if (c == null || c == character) return;
+        character = c;
+        invalidate();
+    }
+
+    public Character character() {
+        return character;
     }
 
     /** Force still frames (or animation); null goes back to the system setting. */
@@ -94,7 +171,7 @@ public final class PixelAvatar extends View {
     @Override protected void onDraw(Canvas canvas) {
         boolean reduced = reducedMotion();
         long elapsed = SystemClock.uptimeMillis() - moodSince;
-        int[] pixels = renderPixels(mood, frameAt(mood, elapsed, reduced));
+        int[] pixels = renderPixels(character, mood, frameAt(mood, elapsed, reduced));
         bitmap.setPixels(pixels, 0, GRID, 0, 0, GRID, GRID);
         int side = Math.min(getWidth() - getPaddingLeft() - getPaddingRight(),
                 getHeight() - getPaddingTop() - getPaddingBottom());
@@ -199,22 +276,14 @@ public final class PixelAvatar extends View {
 
     // ---------------------------------------------------------------- drawing
 
-    // Instrument palette (docs/DESIGN.md) plus the visor's own LED green.
-    private static final int SHELL = 0xFFD9D9D4;
-    private static final int SHELL_SHADE = 0xFFB9B9B2;
-    private static final int OUTLINE = 0xFF6E6E68;
-    private static final int RIM = 0xFF3C3C3A;
-    private static final int VISOR = 0xFF060A0E;
-    private static final int GLASS = 0xFF1D2E38;
-    private static final int LED = 0xFF5CE8A0;
-    private static final int LED_DIM = 0xFF1E6B45;
     private static final int ORANGE = 0xFFFF5B14;
     private static final int RED = 0xFFF03A2E;
     private static final int GREEN = 0xFF31C66B;
-    private static final int LAMP_OFF = 0xFF757575;
-    private static final int BUBBLE = 0xFF8FB6C4;
-    private static final int SUIT = 0xFF2E2E2C;
+    private static final int INK = 0xFF172336;
+    private static final int BUBBLE = 0xFF8FE3F2;
+    private static final int LED = 0xFF35E0C8;
 
+    /** The mood's accent: thought dots, the error badge, the old lamp colours. */
     static int lampColour(Mood mood) {
         switch (mood) {
             case ERROR: return RED;
@@ -223,131 +292,135 @@ public final class PixelAvatar extends View {
         }
     }
 
-    /** The 64 x 64 ARGB picture, transparent outside the helmet. */
+    /** The default character, for callers that do not care which is picked. */
     static int[] renderPixels(Mood mood, Frame f) {
+        return renderPixels(Character.DEFAULT, mood, f);
+    }
+
+    /**
+     * The 64 x 64 ARGB picture, transparent outside the character. Four moods
+     * are drawn sprites; thinking and error are variants of the idle sprite
+     * (a thought cloud counting dots and a small "o" mouth; crossed eyes, a
+     * wavy mouth and a red badge), so every character gets them in its own
+     * face coordinates. Animation is the bob, rising bubbles in the empty
+     * water, blinking, and a speaking mouth in three steps copied from the
+     * idle / listening / speaking sprites.
+     */
+    static int[] renderPixels(Character c, Mood mood, Frame f) {
         int[] p = new int[GRID * GRID];
+        int base;
+        switch (mood) {
+            case LISTENING: base = AvatarSprites.LISTENING; break;
+            case SPEAKING: base = AvatarSprites.SPEAKING; break;
+            case WORKING: base = AvatarSprites.WORKING; break;
+            default: base = AvatarSprites.IDLE; break;   // idle, thinking, error
+        }
+        int dy = f.bob;
+        blit(p, c, base, dy);
         bubbles(p, mood, f);
-        int cy = 31 + f.bob;
-        // Lamp on a short stem.
-        rect(p, 31, cy - 27, 2, 5, OUTLINE);
-        disc(p, 32, cy - 28, 4, OUTLINE);
-        disc(p, 32, cy - 28, 3, f.lampOn ? lampColour(mood) : LAMP_OFF);
-        if (f.lampOn) px(p, 31, cy - 29, 0xFFFFFFFF);
-        // Side valves, behind the shell.
-        rect(p, 5, cy - 3, 5, 9, RIM);
-        rect(p, 54, cy - 3, 5, 9, RIM);
-        rect(p, 6, cy - 1, 3, 5, ORANGE);
-        rect(p, 55, cy - 1, 3, 5, ORANGE);
-        // Shell: outline, body, shade low on the right.
-        disc(p, 32, cy, 23, OUTLINE);
-        disc(p, 32, cy, 22, SHELL);
-        for (int y = cy + 8; y <= cy + 22; y++) {
-            for (int x = 32; x < GRID; x++) {
-                if (p[y * GRID + x] == SHELL && (x - 32) * (x - 32) + (y - cy) * (y - cy) > 17 * 17) {
-                    p[y * GRID + x] = SHELL_SHADE;
-                }
-            }
+        if (mood == Mood.SPEAKING && f.mouth < 2) {
+            // Closed / half-open steps of the same face, not a second drawing.
+            copyMouth(p, c, f.mouth == 0 ? AvatarSprites.IDLE : AvatarSprites.LISTENING, dy);
+        } else if (mood == Mood.THINKING) {
+            copyMouth(p, c, AvatarSprites.LISTENING, dy);   // the small "o"
+            thoughtCloud(p, f);
+        } else if (mood == Mood.ERROR) {
+            crossEyes(p, c, dy);
+            wavyMouth(p, c, dy);
+            errorBadge(p);
         }
-        // Rivets round the rim.
-        for (int i = 0; i < 8; i++) {
-            double a = i * Math.PI / 4 + Math.PI / 8;
-            disc(p, 32 + (int) Math.round(20 * Math.cos(a)),
-                    cy + (int) Math.round(20 * Math.sin(a)), 1, OUTLINE);
-        }
-        // Visor.
-        disc(p, 32, cy, 17, RIM);
-        disc(p, 32, cy, 16, VISOR);
-        for (int i = 0; i < 6; i++) px(p, 21 + i, cy - 11 + i / 2, GLASS);
-        for (int i = 0; i < 3; i++) px(p, 20 + i, cy - 8 + i / 2, GLASS);
-        face(p, mood, f, cy);
-        // Collar and suit shoulders.
-        rect(p, 21, cy + 21, 22, 3, RIM);
-        rect(p, 21, cy + 22, 22, 1, ORANGE);
-        for (int y = cy + 24; y < GRID; y++) {
-            int half = 12 + (y - (cy + 24));
-            rect(p, 32 - half, y, half * 2, 1, SUIT);
-        }
+        if (f.blink && mood != Mood.ERROR) blink(p, c, dy);
         return p;
     }
 
-    private static void face(int[] p, Mood mood, Frame f, int cy) {
-        int eyeY = cy - 2 + f.eyeY;
-        int left = 25 + f.eyeX, right = 39 + f.eyeX;
-        if (mood == Mood.ERROR) {
-            cross(p, left, eyeY, RED);
-            cross(p, right, eyeY, RED);
-            for (int x = 27; x <= 37; x++) px(p, x, cy + 8 + ((x % 4 < 2) ? 0 : 1), RED);
-            return;
-        }
-        if (f.blink) {
-            rect(p, left - 2, eyeY, 5, 1, LED);
-            rect(p, right - 2, eyeY, 5, 1, LED);
-        } else {
-            int h = mood == Mood.LISTENING ? 4 : 3;     // half-height
-            eye(p, left, eyeY, h);
-            eye(p, right, eyeY, h);
-        }
-        switch (mood) {
-            case LISTENING: {
-                // Five level bars where the mouth would be.
-                for (int i = 0; i < 5; i++) {
-                    int level = 1 + (int) Math.round(3.5
-                            * (1 + Math.sin(f.phase * 0.9 + i * 1.3)) / 2
-                            * (i == 0 || i == 4 ? 0.55 : 1.0));
-                    rect(p, 24 + i * 4, cy + 9 - level + 1, 2, level * 2 - 1,
-                            i == 2 ? LED : LED_DIM);
-                }
-                break;
+    private static void blit(int[] p, Character c, int sprite, int dy) {
+        String[] rows = c.sprites[sprite];
+        for (int y = 0; y < GRID; y++) {
+            String row = rows[y];
+            for (int x = 0; x < GRID; x++) {
+                char ch = row.charAt(x);
+                if (ch != '.') px(p, x, y + dy, c.colour(ch));
             }
-            case THINKING:
-                for (int i = 0; i < 3; i++) {
-                    disc(p, 26 + i * 6, cy - 12, 1, i < f.dots ? ORANGE : RIM);
-                }
-                disc(p, 32, cy + 8, 1, LED);            // small "o"
-                break;
-            case SPEAKING:
-                if (f.mouth == 0) {
-                    rect(p, 28, cy + 8, 8, 1, LED);
-                } else {
-                    int h = f.mouth * 2;                // 2, 4, 6
-                    int w = 4 + f.mouth;                // 5, 6, 7
-                    rect(p, 32 - w / 2, cy + 8 - h / 2, w, h, LED);
-                    if (f.mouth > 1) {
-                        rect(p, 32 - w / 2 + 1, cy + 8 - h / 2 + 1, w - 2, h - 2, VISOR);
-                        rect(p, 30, cy + 8 + h / 2 - 2, 4, 1, LED_DIM);
-                    }
-                }
-                break;
-            case WORKING: {
-                rect(p, 29, cy + 8, 6, 1, LED);         // set mouth
-                // A lit segment running round the inside of the rim.
-                for (int i = 0; i < 12; i++) {
-                    double a = i * Math.PI / 6 - Math.PI / 2;
-                    int x = 32 + (int) Math.round(14.5 * Math.cos(a));
-                    int y = cy + (int) Math.round(14.5 * Math.sin(a));
-                    int lit = (f.phase / 3) % 12;
-                    if (i == lit || i == (lit + 11) % 12) disc(p, x, y, 1, ORANGE);
-                }
-                break;
-            }
-            default:
-                // Small smile.
-                px(p, 27, cy + 7, LED);
-                px(p, 37, cy + 7, LED);
-                rect(p, 28, cy + 8, 8, 1, LED);
-                break;
         }
     }
 
+    /** The mouth box of another sprite of the same character, in place. */
+    private static void copyMouth(int[] p, Character c, int sprite, int dy) {
+        String[] rows = c.sprites[sprite];
+        for (int y = c.mouthY - 2; y <= c.mouthY + 7; y++) {
+            for (int x = 27; x <= 37; x++) {
+                char ch = rows[y].charAt(x);
+                px(p, x, y + dy, ch == '.' ? c.mouthBackdrop : c.colour(ch));
+            }
+        }
+    }
+
+    private static void blink(int[] p, Character c, int dy) {
+        for (int cx : new int[] {c.eyeL, c.eyeR}) {
+            ellipse(p, cx, c.eyeY + dy, 4, 5, c.eyeBackdrop);
+            int ink = c == Character.ROBO_DIVER ? LED : INK;
+            rect(p, cx - 3, c.eyeY + dy + 1, 7, 1, ink);
+            px(p, cx - 3, c.eyeY + dy, ink);
+            px(p, cx + 3, c.eyeY + dy, ink);
+        }
+    }
+
+    private static void crossEyes(int[] p, Character c, int dy) {
+        for (int cx : new int[] {c.eyeL, c.eyeR}) {
+            ellipse(p, cx, c.eyeY + dy, 4, 5, c.eyeBackdrop);
+            for (int i = -3; i <= 3; i++) {
+                px(p, cx + i, c.eyeY + dy + i, RED);
+                px(p, cx + i, c.eyeY + dy - i, RED);
+                px(p, cx + i + 1, c.eyeY + dy + i, RED);
+                px(p, cx + i + 1, c.eyeY + dy - i, RED);
+            }
+        }
+    }
+
+    private static void wavyMouth(int[] p, Character c, int dy) {
+        rect(p, 27, c.mouthY - 2 + dy, 11, 8, c.mouthBackdrop);
+        for (int x = 27; x <= 37; x++) {
+            px(p, x, c.mouthY + 2 + dy + ((x % 4 < 2) ? 0 : 1), RED);
+            px(p, x, c.mouthY + 3 + dy + ((x % 4 < 2) ? 0 : 1), RED);
+        }
+    }
+
+    private static void thoughtCloud(int[] p, Frame f) {
+        disc(p, 43, 16, 2, 0xFFFFFFFF);
+        disc(p, 47, 12, 3, 0xFFFFFFFF);
+        ellipse(p, 54, 7, 9, 6, INK);
+        ellipse(p, 54, 7, 8, 5, 0xFFFFFFFF);
+        for (int i = 0; i < 3; i++) {
+            disc(p, 49 + i * 5, 7, 1, i < f.dots ? ORANGE : 0xFFCBCBC6);
+        }
+    }
+
+    private static void errorBadge(int[] p) {
+        disc(p, 56, 8, 7, INK);
+        disc(p, 56, 8, 6, RED);
+        rect(p, 55, 4, 2, 6, 0xFFFFFFFF);
+        rect(p, 55, 11, 2, 2, 0xFFFFFFFF);
+    }
+
+    /** Rising bubbles, only in water the sprite left empty. */
     private static void bubbles(int[] p, Mood mood, Frame f) {
         if (mood == Mood.ERROR) return;
         int speed = mood == Mood.WORKING ? 2 : 1;
         int count = mood == Mood.IDLE ? 3 : 5;
         for (int i = 0; i < count; i++) {
-            int lane = (i % 2 == 0) ? 3 + (i * 2) % 4 : 57 + (i * 3) % 4;
+            int lane = (i % 2 == 0) ? 2 + (i * 2) % 4 : 58 + (i * 3) % 4;
             int y = 60 - (int) ((f.phase * speed + i * 13) % 56);
             int r = 1 + (i % 2);
-            ring(p, lane, y, r, BUBBLE);
+            for (int j = y - r; j <= y + r; j++) {
+                for (int x = lane - r; x <= lane + r; x++) {
+                    int d = (x - lane) * (x - lane) + (j - y) * (j - y);
+                    if (d <= r * r + 1 && d > r * r / 2
+                            && x >= 0 && x < GRID && j >= 0 && j < GRID
+                            && p[j * GRID + x] == 0) {
+                        p[j * GRID + x] = BUBBLE;
+                    }
+                }
+            }
         }
     }
 
@@ -362,35 +435,15 @@ public final class PixelAvatar extends View {
     }
 
     private static void disc(int[] p, int cx, int cy, int r, int colour) {
-        for (int y = cy - r; y <= cy + r; y++) {
-            for (int x = cx - r; x <= cx + r; x++) {
-                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + r / 2) px(p, x, y, colour);
+        ellipse(p, cx, cy, r, r, colour);
+    }
+
+    private static void ellipse(int[] p, int cx, int cy, int rx, int ry, int colour) {
+        for (int y = cy - ry; y <= cy + ry; y++) {
+            for (int x = cx - rx; x <= cx + rx; x++) {
+                double dx = (double) (x - cx) / rx, dyy = (double) (y - cy) / ry;
+                if (dx * dx + dyy * dyy <= 1.0) px(p, x, y, colour);
             }
-        }
-    }
-
-    private static void ring(int[] p, int cx, int cy, int r, int colour) {
-        for (int y = cy - r; y <= cy + r; y++) {
-            for (int x = cx - r; x <= cx + r; x++) {
-                int d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-                if (d <= r * r + 1 && d > r * r / 2) px(p, x, y, colour);
-            }
-        }
-    }
-
-    private static void eye(int[] p, int cx, int cy, int halfHeight) {
-        rect(p, cx - 2, cy - halfHeight + 1, 5, halfHeight * 2 - 1, LED);
-        rect(p, cx - 1, cy - halfHeight, 3, 1, LED);
-        rect(p, cx - 1, cy + halfHeight, 3, 1, LED);
-        px(p, cx - 1, cy - halfHeight + 1, 0xFFFFFFFF);
-    }
-
-    private static void cross(int[] p, int cx, int cy, int colour) {
-        for (int i = -3; i <= 3; i++) {
-            px(p, cx + i, cy + i, colour);
-            px(p, cx + i, cy - i, colour);
-            px(p, cx + i + 1, cy + i, colour);
-            px(p, cx + i + 1, cy - i, colour);
         }
     }
 }

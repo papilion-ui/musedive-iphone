@@ -16,9 +16,10 @@ command names and status strings match upstream exactly because interoperability
 requires it; no upstream files, binaries or artwork were copied. The launcher
 icon and the pixel avatar are drawn for this port - the avatar deliberately so:
 upstream fetches the SDK's Jollybot drawing at build time and its own
-THIRD_PARTY_NOTICES.md puts that asset outside Apache-2.0, so PixelAvatar is an
-original diving helmet in the same palette, and the upstream drawing code was
-not read for it. The one library is ZXing core; see [THIRD_PARTY.md](THIRD_PARTY.md).
+THIRD_PARTY_NOTICES.md puts that asset outside Apache-2.0, so PixelAvatar has
+four original characters drawn for this port (Bubble Diver, Jelly, Whale
+Submarine, Robo Diver; pickable in the app, Robo Diver by default and as the
+fixed launcher icon), and the upstream drawing code was not read for them. The one library is ZXing core; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 Independent community project. No affiliation with Meta, Apple or Google.
 

@@ -244,6 +244,15 @@ public final class PilotService extends Service {
         return PixelAvatar.Mood.IDLE;
     }
 
+    /** Re-read the picked avatar character onto the bubble, now. */
+    public static void refreshAvatar() {
+        OverlayBubble b = bubble;
+        Context ctx = appCtx;
+        if (b == null || ctx == null) return;
+        b.setCharacter(PixelAvatar.selected(ctx));
+        refreshMood();
+    }
+
     private static void refreshMood() {
         OverlayBubble b = bubble;
         if (b == null) return;
@@ -362,7 +371,7 @@ public final class PilotService extends Service {
         if (b == null || ctx == null) return;
         if (AppState.isArmed() && bubbleEnabled(ctx)) {
             b.show();   // false without the overlay permission; not an error
-            refreshMood();
+            refreshAvatar();
         } else {
             b.hide();
         }

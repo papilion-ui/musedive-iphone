@@ -133,6 +133,11 @@ public final class OverlayBubble {
         main.post(() -> avatar.setMood(m));
     }
 
+    /** The character picked in the app; takes effect on the floating bubble too. */
+    public void setCharacter(PixelAvatar.Character c) {
+        main.post(() -> avatar.setCharacter(c));
+    }
+
     /** Display-only and dimmed; see the class note. Safe while hidden. */
     public void setTouchThrough(boolean v) {
         main.post(() -> {
