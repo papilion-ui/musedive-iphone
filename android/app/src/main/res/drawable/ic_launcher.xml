@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drawn for this port: a small instrument, grey body, black display, one
+     orange key and a green lamp. No upstream artwork. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#E4E4E1"
+        android:pathData="M14,8 h80 a8,8 0 0 1 8,8 v76 a8,8 0 0 1 -8,8 h-80 a8,8 0 0 1 -8,-8 v-76 a8,8 0 0 1 8,-8 z" />
+    <path android:fillColor="#000000"
+        android:pathData="M24,18 h60 a8,8 0 0 1 8,8 v34 a8,8 0 0 1 -8,8 h-60 a8,8 0 0 1 -8,-8 v-34 a8,8 0 0 1 8,-8 z" />
+    <path android:fillColor="#31C66B"
+        android:pathData="M54,32 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M34,52 h40 v4 h-40 z" />
+    <path android:fillColor="#FF5B14"
+        android:pathData="M24,78 h38 a5,5 0 0 1 5,5 v4 a5,5 0 0 1 -5,5 h-38 a5,5 0 0 1 -5,-5 v-4 a5,5 0 0 1 5,-5 z" />
+    <path android:fillColor="#F7F7F5"
+        android:pathData="M74,78 h10 a5,5 0 0 1 5,5 v4 a5,5 0 0 1 -5,5 h-10 a5,5 0 0 1 -5,-5 v-4 a5,5 0 0 1 5,-5 z" />
+</vector>

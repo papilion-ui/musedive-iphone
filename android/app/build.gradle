@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.github.papilion.musedive'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.github.papilion.musedive'
+        // 30: AccessibilityService.takeScreenshot. 34: typed foreground services.
+        minSdk 30
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildTypes {
+        release {
+            // Debug signing on purpose: this is a sideloaded community build and
+            // there is no release keystore in the repo. The APK is installable
+            // but not store-publishable, and its signature proves nothing about
+            // who built it - the SHA256 next to a release is the check.
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    // Korean default, English where the code carries it.
+    resourceConfigurations += ['ko', 'en']
+}
+
+dependencies {
+    // Zero runtime dependencies: own JSON, own WebSocket, own X25519, platform UI.
+    testImplementation 'junit:junit:4.13.2'
+}
