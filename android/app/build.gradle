@@ -13,6 +13,14 @@ android {
         targetSdk 34
         versionCode 1
         versionName '0.1.0'
+        // Korean default, English where the code carries it. This lives in
+        // defaultConfig, not the android block: AGP 8.5 has no
+        // resourceConfigurations on the android extension, and putting it
+        // there fails configuration before any task runs.
+        // resConfigs, not resourceConfigurations += [...]: the property is a
+        // read-only MutableSet in the AGP 8.5 DSL, so Groovy += (which builds
+        // a new set and assigns it back) is not a safe spelling either.
+        resConfigs 'ko', 'en'
     }
 
     buildTypes {
@@ -30,10 +38,20 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
+        // Korean string literals throughout the sources; do not leave the
+        // source encoding to whatever locale the build machine happens to have.
+        encoding 'UTF-8'
     }
 
-    // Korean default, English where the code carries it.
-    resourceConfigurations += ['ko', 'en']
+    testOptions {
+        unitTests {
+            // The pure-logic tests touch static helpers on classes that also
+            // extend or reference Android types (PixelAvatar extends View).
+            // Return defaults from the stubbed android.jar instead of throwing
+            // "Stub!" if class loading reaches an Android method.
+            returnDefaultValues true
+        }
+    }
 }
 
 dependencies {
