@@ -15,8 +15,12 @@ import io.github.papilion.musedive.protocol.MuseBridge;
  * protocol, then read the reply aloud with the platform TextToSpeech (ko-KR first).
  *
  * <p>Upstream splits this across TalkController, a Live Activity and a floating
- * bubble; Android keeps the turn itself and drops the bubble (see ANDROID.md). The
- * turn runs on its own thread; callbacks arrive on the main thread.
+ * bubble; Android keeps the turn here, and PilotService - which owns this
+ * object, the realtime call and the bubble - paints the phase on the avatar and
+ * the persistent notification instead of a Live Activity. The note is also the
+ * path that always works: a server that does not admit paired devices to
+ * realtime voice refuses the call, never this. The turn runs on its own thread;
+ * callbacks arrive on the main thread.
  *
  * <p>Pressing talk again while listening ends the recording early and still sends
  * it; pressing it in any other phase cancels the turn. That mirrors upstream.
@@ -157,7 +161,7 @@ public final class TalkController {
             }
             emit(Phase.SPEAKING, "답을 읽고 있습니다.");
             speakAndWait(text);
-            emit(Phase.IDLE, cancelled ? "대화를 멈췄습니다." : "말하기를 누르면 다시 이야기할 수 있습니다.");
+            emit(Phase.IDLE, cancelled ? "대화를 멈췄습니다." : "대화를 누르면 다시 이야기할 수 있습니다.");
         } catch (RuntimeException e) {
             emit(Phase.IDLE, "음성 대화 중 오류가 났습니다: " + e.getClass().getSimpleName());
         }

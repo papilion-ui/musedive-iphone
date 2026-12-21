@@ -5,35 +5,48 @@
 
 ## 결정 요약
 
-- **Java 11, 런타임 의존성 0** (Kotlin/OkHttp/AndroidX 없음). 이유: 이 VM에 Gradle/Kotlin이
+- **Java 11, 런타임 의존성 1개** — ZXing core 3.5.3(Apache-2.0, 순수 Java, 전이 의존성
+  없음)뿐이다. 처음엔 0이었으나 QR 디코더를 자체 구현하는 것은 JSON·WebSocket·X25519와
+  다른 종류의 일이라 받아들였다. jar는 저장소에 없고 Gradle은 Maven Central,
+  build-local.sh는 .deps/에 한 번 받아 SHA256 고정값을 매 빌드 검사한다.
+  표기는 android/THIRD_PARTY.md (루트 THIRD_PARTY_NOTICES.md는 업스트림 파일이라 안 건드림).
+  Kotlin/OkHttp/AndroidX/CameraX 없음. 이유: 이 VM에 Gradle/Kotlin이
   없고 검증된 로컬 파이프라인이 javac(JDK17)+d8+aapt2(SDK 도구)다. CI는
   AGP 8.5.2 + Gradle 8.7(setup-gradle, wrapper jar 없음), testImplementation junit 4.13.2만.
   JSON·WebSocket(RFC6455/SSLSocket)·X25519·P-256은 자체 구현, UI는 프로그래매틱.
 - minSdk 30 (AccessibilityService.takeScreenshot), target/compile 34.
   X25519 순수 Java인 이유: 플랫폼 X25519는 API 33+. Noise는 원본 확인 결과 ChaCha가 아니라
   **Noise_XX_25519_AESGCM_SHA256**.
-- 음성: 원본 실제 경로가 음성 노트(16kHz WAV, /chat/subscribe+/chat/stream) + 텍스트 답을
-  기기 TTS로 낭독하는 방식이라 그대로 이식했다. 실시간 양방향 오디오 통화가 아니다.
-  원본의 통화 가능 여부 확인(call probe)은 가용성 점검일 뿐이라 이식하지 않았다 —
-  음성 가용성은 Muse 연결 상태로 표시한다.
+- 음성 두 경로. (1) 음성 노트: 원본 실제 경로(16kHz WAV, /chat/subscribe+/chat/stream) +
+  텍스트 답을 기기 TTS로 낭독, 그대로 이식. (2) 실시간 통화: SDK 문서 기반 신규 구현
+  (D절). 원본의 통화 가능 여부 확인(call probe)만 이식하는 대신 통화 자체를 구현했고,
+  서버가 거절하면 그 상태가 곧 가용성 답이다. 노트는 항상 되는 경로로 남는다.
 - armed 게이트는 원본보다 엄격: 대기 전에는 device.health/guide 외 거부. 앱 내 플랜/클릭
   시험만 사용자 버튼 입력에 한해 스레드 로컬 인가(AppState.runLocally), 정지 시 진행 중
   시험도 취소되고 원격 명령 스레드에는 영향이 없다.
-- camera.capture는 원본과 같이 스크린샷. CAMERA 권한 없음.
+- camera.capture는 원본과 같이 스크린샷. CAMERA 권한은 QR 스캔 화면에서만 묻고,
+  FGS 타입은 dataSync|microphone뿐이다(camera 타입 없음 — 초기 노트의 camera 선언은
+  최종 매니페스트에 없다).
 
 ## 실측 (2026-12-21, 이 VM)
 
-- `android/build-local.sh` 전수 실행 통과: 소스 29개 javac(Java 11, android-34) → d8 →
-  aapt2 compile/link → zipalign → apksigner 디버그 서명 v3 검증. APK 129K,
-  io.github.papilion.musedive 1/0.1.0, min30/target34. (로컬 APK는 /tmp, 저장소에 넣지 않음)
-- 단위테스트 37/37 통과 (JUnit4 테스트를 로컬 스텁 러너로 실행; CI는 실제 junit 4.13.2).
+- `android/build-local.sh` 전수 실행 통과 (/tmp 깨끗한 복사본, ZXing jar 새로 받아
+  SHA256 검사까지): 소스 34개 javac(Java 11, android-34) → d8 → aapt2 compile/link →
+  zipalign → apksigner 디버그 서명 v3 검증. APK 417K (ZXing 미축소 포함; 통합 전 129K),
+  io.github.papilion.musedive 1/0.1.0, min30/target34. (APK·jar·.deps는 /tmp에만)
+- 단위테스트 58/58 통과, **진짜 JUnit 4.13.2**로 실행 (Maven Central jar, SHA1 대조;
+  이전 37건 스텁 러너 실측을 대체). 기존 37 + 실시간 프로토콜 9 + 버블/아바타 12.
   RFC7748 X25519 벡터, AES-GCM 변조 거부, Noise XX+트랜스포트 왕복(다중 청크),
   원본 BLE 페어링 v5 벡터 완전 일치, 제어/BLE 프레이밍, VM 선택, 음성 턴 행 파싱,
-  플랜 파서, SEE 규칙.
+  플랜 파서, SEE 규칙, 통화 와이어 형태·마이크 게이트, 버블 스냅/클램프, 아바타 프레임.
 - Gradle/CI 자체는 미실행 (VM에 Gradle 없음). YAML 파싱 확인만.
-- **실기기 미검증**: 실제 Muse 핸드셰이크/등록, BLE 페어링(MG-and 수용), 음성 왕복,
+- **실기기 미검증**: 실제 Muse 핸드셰이크/등록, BLE 페어링(MG-and 수용), 음성 노트 왕복,
   삼성 One UI 접근성 트리, 스크린샷 제한, settle/SEE 임계값(미측정), QS 타일 FGS,
   Android 15 dataSync 6시간, 릴레이 실서버, 태그 푸시 시 paths 필터 거동.
+  통합분도 전부 미검증: 실시간 통화 실서버 입장(404 여부부터 미확인)·에코 제거·
+  스피커/블루투스 라우팅·통화 중 착신, Camera2 미리보기 방향과 조밀한 QR 인식률,
+  OEM 오버레이 제한, 접근성 제스처와 버블 터치 통과의 실거동, 백그라운드에서
+  마이크 FGS 타입 재청구가 받아들여지는지.
 
 ## 포크에 넣을 때
 
@@ -374,14 +387,14 @@ A+B+C 전수 컴파일 통과.
 ## 이탈·결정
 - BLE 광고 이름 MG-and(6바이트). Android AdvertiseData는 커스텀 로컬 이름 불가 →
   페어링 동안 어댑터 이름 임시 변경 후 복원, 거부되면 UUID만 광고. UI·문서에 명시.
-- FGS 타입 dataSync|microphone|camera 선언, 런타임 권한 있는 것만 동적 청구
-  (권한 없는 mic/camera FGS는 Android가 거부). specialUse 기각 사유 코드 주석.
+- FGS 타입 dataSync|microphone 선언(camera 없음, D절에서 확정), 런타임 권한 있는 것만
+  동적 청구 (권한 없는 mic FGS는 Android가 거부). specialUse 기각 사유 코드 주석.
   Android 15 dataSync 하루 6시간 제한 문서 명시. START_NOT_STICKY(조용한 재개 없음),
   partial wake lock, 정지 시 AppState 먼저 해제.
 - 릴레이: https만(localhost 예외 없음, 과제 결정), origin/헤더명은 빌드 설정 대신
   앱 설정 필드, 키는 AndroidKeyStore AES-GCM. 배터리 고정 문장은 Android 설정 플랜으로
   매핑(설정/배터리/배터리 사용량|절전 모드) — B 플랜 파서 라벨 규칙과 실기기 확인 필요.
-- 플랜/클릭 시험은 PhoneController.handle("phone.run"/"phone.tap") 직접 호출이라
+- 플랜/클릭 시험은 PilotService.executeCommand 경유(D절; 처음엔 handle 직접 호출)라
   armed 무관 실행(사용자가 누른 시험, 화면에 명시). 릴레이는 armed일 때만 폴링·실행.
   relay outcome 추출: payload.outcome → 없으면 ok?not_verified:blocked.
 - 음성 onReply: 조각/누적 둘 다 수용하는 병합 후 턴 종료 시 TTS(스트리밍 낭독 아님).
@@ -406,8 +419,101 @@ A+B+C 전수 컴파일 통과.
 - Gradle/CI는 미실행(이 VM에 Gradle 없음). YAML 파싱 OK, bash -n OK.
 
 ## 생략·미검증
-생략(문서 명시): QR 스캔, 오버레이 버블, ESP32 AdvLink, 위젯/라이브 액티비티,
-픽셀 아바타·햅틱·스크린샷 갤러리·기록 화면.
+생략(문서 명시): ESP32 AdvLink, 위젯/라이브 액티비티, 스크린샷 갤러리·기록 화면.
+(QR 스캔·오버레이 버블·픽셀 아바타는 D절에서 구현돼 이 목록에서 빠졌다. 햅틱은 버블
+길게 누르기만.)
 미검증(실기기 필요): 공식 Muse 앱이 MG-and 광고/어댑터 개명 수용 여부, BLE MTU·notify
-실거동, 음성 임계값 700의 Android 마이크 게인, 백그라운드 mic/camera FGS, QS 타일에서
+실거동, 음성 임계값 700의 Android 마이크 게인, 백그라운드 mic FGS, QS 타일에서
 FGS 시작, 제조사 접근성·배터리 최적화, TTS ko-KR 데이터, SAF 가져오기, 릴레이 실서버.
+
+---
+
+# D. 실시간 통화 / QR / 버블 / 아바타, 그리고 통합
+
+## 새 파일
+
+- `protocol/RealtimeProtocol.java` (순수 JVM) + `voice/RealtimeCall.java`.
+  와이어 형태·상수는 Muse Gadget SDK(meta/muse-gadget-sdk, Apache-2.0:
+  linux voice_call.py, protocols/DEVICE.md, linux/README.md "Realtime voice",
+  esp32 muse_voice_call_core.h)와 업스트림 admission probe 대조, 코드 신규.
+  통화는 **별도 음성 전용 Noise 연결**이다: 제어 스트림을 열지 않고
+  `link.register`를 보내지 않으므로 같은 기기 신원의 정상 가젯 연결을 대체할 수
+  없다. Noise 업그레이드 쿼리에 `app_id=hatch-web`. 그 연결 위에
+  `POST /voice/realtime?call_id=...` NDJSON 양방향(admission + capability offer,
+  그다음 `input_audio_buffer.append`), 끊기는 같은 연결의 `POST /voice/end-call`.
+  오디오 양방향 PCM16LE 모노 24kHz, 마이크 프레임 최대 960샘플(40ms), 수동 commit
+  없음(턴 경계는 제공자). 반이중: 답 음성 재생 중·정착 꼬리(200ms)·서버 입력 홀드
+  중 캡처는 재생하지 않고 버린다. 45초 유휴, 준비/정리 기한은 SDK 값, 전체 상한은
+  CLI의 300초 대신 30분 안전 상한. 자막은 muse 누적, user는 서버가 보낼 때만.
+  오디오·자막·토큰·서버 메시지 로그/저장 없음.
+- **서버 admission 의존, 우회 불가.** 페어링된 기기가 실시간 음성 경로에 입장
+  허가를 받아야 하고, 클라이언트가 넘을 수 없다. 404 등 거절은 재시도·다른 경로
+  없이 상태 코드와 이유 코드, 그리고 음성 노트가 그대로 된다는 문구로 ERROR
+  종료한다 (meta/muse-gadget-sdk#310). 기기 클래스/kind를 보내지 않는 이유,
+  `screen` 필드를 보내지 않는 이유는 RealtimeProtocol 주석에 있다.
+- `app/QrScanActivity.java`: Camera2 직접(TextureView 미리보기 + YUV ImageReader)
+  + ZXing core 3.5.3. 계약은 RESULT_OK + `EXTRA_QR_TEXT`뿐이고 페어링 판정은
+  호출자 몫이라 페어링 규칙 사본이 생기지 않는다. 카메라 권한은 이 화면에서만,
+  일시정지 즉시 카메라 닫음, 프레임은 디코딩 중이면 버림, 저장·로그 없음,
+  4프레임마다 반전도 시도. 세로 고정.
+- `app/OverlayBubble.java`: 56dp, 글자·패널 없음, 탭/길게가 인터페이스 전부.
+  끌면 가까운 가장자리 스냅 + 자리 기억, 비포커스, `setTouchThrough`는
+  표시 전용+흐리게. 권한 없으면 show()가 false (예외 없음).
+- `app/PixelAvatar.java`: 64×64 잠수 헬멧, **오리지널**. 공식 Jollybot 자산은
+  Apache-2.0 대상 외다 — 업스트림도 저장소에 두지 않고 빌드 때 SDK에서
+  `esp32/avatar/muse_pixel.c`를 받아 오며, THIRD_PARTY_NOTICES.md가 그 파일을
+  SDK README 조건으로 분류한다. 같은 팔레트·표시 규칙(보간 없음, 화면에 있을 때만
+  25fps, 동작 줄이기면 정지 프레임), 원본 그림 코드는 읽지 않음. 무드+시간의
+  순수 함수라 프레임 선택이 단위 테스트된다.
+
+## 통합 결정 (PilotService / MainActivity)
+
+- **서비스가 음성과 버블을 소유한다.** RealtimeCall·TalkController(활동에서
+  이관)·OverlayBubble이 PilotService 정적 객체이고, 활동은 스냅샷(통화 상세·
+  자막, 노트 상태·들은 말·답)을 그리는 "뭔가 바뀌었다" Runnable 하나만 등록한다.
+  이유: 통화는 활동이 사라져도 살아야 하고, 버블은 활동 없이 통화를 시작해야 하며,
+  정지(알림/타일/버블 길게/앱)는 한곳에서 통화 종료+노트 취소+버블 내리기를 해야
+  한다. 이관 전에는 알림 정지가 녹음 중인 노트를 못 멈췄다.
+- **명령 단일 관문 `PilotService.executeCommand`.** Muse 연결
+  (bridge.setCommandHandler), 릴레이 플랜, 앱 내 플랜/클릭 시험이 전부 여기를
+  지난다. 실행 중 카운터>0이면 아바타 WORKING + 버블 터치 통과, finally에서
+  반드시 복원 (터치 통과 버블은 탭으로 되돌릴 수 없으므로 finally가 보장이다).
+  `device.health`는 예외: 아무것도 안 건드리고 비무장에도 답하는데 상태 질문에
+  WORKING을 번쩍이면 거짓이다. 한계: 터치 통과는 메인 스레드 게시라 명령 시작
+  직후 짧은 틈이 있을 수 있다 (명령 스레드를 메인에 묶으면 교착 위험이 더 크다).
+- 무드 중재: WORKING > 라이브 통화(CONNECTING=THINKING, IN_CALL=LISTENING,
+  SPEAKING) > 음성 노트 Phase > 통화 ERROR > IDLE. 거절된 통화의 ERROR가 그 뒤
+  시작한 노트를 오류로 칠하지 않게 노트보다 뒤에 뒀다.
+- 마이크 하나: 통화와 노트는 동시 실행을 서로 이유를 말하고 거부한다. 거절
+  문구는 서비스 스냅샷에 넣어 모든 표면이 같은 말을 한다.
+- **FGS 마이크 재청구.** RECORD_AUDIO 전에 시작된 서비스는 dataSync만 청구한
+  상태라, 다른 앱이 앞일 때 마이크를 열면 침묵을 받을 수 있다. 통화/노트 시작 시
+  현재 권한 마스크로 startForeground를 다시 부르고, 거부되면 삼킨다 — 그때는
+  통화/노트가 마이크에서 자기 문구로 정직하게 실패한다. 실기기에서 백그라운드
+  재청구가 받아들여지는지는 미검증.
+- 버블 설정: SharedPreferences, 기본 켬. 권한 없으면 show()가 false라 기본 켬의
+  비용이 없고, 대기 중에만 표시된다. 탭=통화 토글, 길게=정지. 마이크 권한이
+  없거나 미페어링이면 서비스가 권한을 물을 수 없으므로 EXTRA_CALL로 앱을 열어
+  기존 권한/페어링 흐름을 탄다.
+- 통화/노트 시작은 대기 중이 아니면 먼저 준비한다(원본 거동 유지) — 즉 통화를
+  시작하면 폰이 무장된다. ANDROID.md에 명시했다.
+- 정지는 call.end()를 기다리지 않는다. end-call은 통화 스레드가 시도하고,
+  무장 해제가 네트워크 왕복을 기다리면 안 된다. 브리지 disconnect는 음성 전용
+  연결을 끝내지 못하므로 end()가 따로 필요하다.
+- QR 결과는 importPairingJson으로만 가고, 실패 문구는 이유를 붙이되 QR 내용을
+  되비추지 않는다(토큰). 파일 가져오기 오류도 같은 pairingNote로 모았다
+  (전에는 BLE 라벨에 썼다).
+- 시스템 설정(접근성/오버레이)을 열고 돌아오면 홈을 한 번 다시 그린다
+  (refreshOnResume). 체크리스트가 "묻은 것"이 아니라 "허용된 것"을 보여 주게.
+  스크롤 위치는 잃는다.
+- 낡은 문구 정리: Ui 아바타 미이식, TalkController 버블 드롭, MainActivity
+  QR/무의존성, PilotService·README·노트의 camera FGS, README의 ChaCha20-Poly1305
+  (실제 Noise는 AESGCM — Crypto.java 대조로 정정). Ui.display()는 아바타+상태
+  표시면으로 대체돼 삭제.
+
+## 실측 / 미검증
+
+- 위 "실측" 절이 통합 후 숫자다 (소스 34, APK 417K, 진짜 JUnit 58/58).
+  Gradle/CI는 여전히 미실행 — ZXing 의존성이 생긴 뒤 CI 첫 실행이 그 확인이다.
+- 실기기·실서버 미검증 목록도 위 절에 있다. 특히 통화는 서버 입장 여부부터
+  모른다. 404가 나면 그건 버그 보고가 아니라 현재 서버 상태의 정직한 표시다.

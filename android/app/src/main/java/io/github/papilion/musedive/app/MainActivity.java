@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +18,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -26,6 +28,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Map;
 
 import io.github.papilion.musedive.ble.BlePairingServer;
@@ -33,56 +36,57 @@ import io.github.papilion.musedive.core.AppState;
 import io.github.papilion.musedive.core.Json;
 import io.github.papilion.musedive.phone.MuseDiveAccessibilityService;
 import io.github.papilion.musedive.protocol.MuseBridge;
+import io.github.papilion.musedive.voice.RealtimeCall;
 import io.github.papilion.musedive.voice.TalkController;
 
 import static io.github.papilion.musedive.app.Ui.s;
 
 /**
- * One activity, screens swapped in code: home (status, prepare/stop, talk,
- * checklist), pairing (JSON paste/file, BLE), plan test, click test, relay.
+ * One activity, screens swapped in code: home (avatar and status,
+ * prepare/stop, realtime call, voice note, checklist), pairing (QR scan, JSON
+ * paste/file, BLE), plan test, click test, relay. Voice objects and the bubble
+ * belong to PilotService; this screen paints their snapshots, so leaving it
+ * mid-call changes nothing.
  *
  * <p>The checklist follows upstream's setup order in spirit — Muse first, then
  * the hands, then permissions — but Android's hands are the accessibility
  * service, so there is no board, no AssistiveTouch and no screen-share sheet.
  * Prepare/stop stays outside the checklist so it is never buried.
  *
- * <p>Not ported, on purpose: QR scanning (no zero-dependency decoder), the
- * overlay bubble, the ESP32 board, widgets/Live Activities (QS tile and the
- * persistent notification instead). See ANDROID.md.
+ * <p>Not ported, on purpose: the ESP32 board, widgets/Live Activities (QS tile
+ * and the persistent notification instead). See ANDROID.md.
  */
 public final class MainActivity extends Activity {
 
     public static final String EXTRA_TALK = "talk";
     public static final String EXTRA_STOP = "stop";
+    /** Bubble tap with no microphone permission (or no pairing) lands here. */
+    public static final String EXTRA_CALL = "call";
     private static final int REQ_FILE = 41;
     private static final int REQ_PERMS = 42;
+    private static final int REQ_QR = 43;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private String screen = "home";
     private TextView statusView;
     private Button armButton;
     private TextView talkView;
+    private TextView callView;
+    private Button callButton;
+    private PixelAvatar avatarView;
     private TextView bleView;
+    private TextView pairingNote;
     private BlePairingServer ble;
-    private TalkController talker;
-    private String talkHeard = "";
-    private String talkReply = "";
-    private String talkStatus = "";
     private boolean talkWhenReady;
+    /** A system settings screen was opened; rebuild home once on return, so the
+     *  checklist shows what was actually granted rather than what was asked. */
+    private boolean refreshOnResume;
+    private final Runnable voiceUi = this::paintVoice;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         PilotService.ensureBridge(this);
-        talker = new TalkController(this, PilotService::bridge);
-        talker.setListener(new TalkController.Listener() {
-            @Override public void onPhase(TalkController.Phase p, String status) {
-                talkStatus = status;
-                paintTalk();
-            }
-            @Override public void onHeard(String text) { talkHeard = text; paintTalk(); }
-            @Override public void onReply(String text) { talkReply = text; paintTalk(); }
-            @Override public void onLevel(double level) { }
-        });
+        PilotService.setVoiceUi(voiceUi);
         publishShortcuts();
         showHome();
         handleIntent(getIntent());
@@ -95,7 +99,17 @@ public final class MainActivity extends Activity {
         handleIntent(intent);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (refreshOnResume) {
+            refreshOnResume = false;
+            PilotService.updateBubble();   // permission may have just been granted
+            if ("home".equals(screen)) showHome();
+        }
+    }
+
     @Override protected void onDestroy() {
+        PilotService.clearVoiceUi(voiceUi);
         main.removeCallbacks(ticker);
         if (ble != null) ble.stop();
         super.onDestroy();
@@ -121,6 +135,8 @@ public final class MainActivity extends Activity {
         } else if (i.getBooleanExtra(EXTRA_TALK, false)) {
             talkWhenReady = true;
             main.post(this::startTalk);
+        } else if (i.getBooleanExtra(EXTRA_CALL, false)) {
+            main.post(this::toggleCall);
         }
     }
 
@@ -133,15 +149,35 @@ public final class MainActivity extends Activity {
         col.addView(Ui.monoLabel(this, "musedive android 0.1.0"));
         col.addView(Ui.title(this, "MuseDive"), Ui.row(this, 4));
 
-        statusView = Ui.display(this, "");
-        col.addView(statusView, Ui.row(this, 16));
+        LinearLayout display = new LinearLayout(this);
+        display.setOrientation(LinearLayout.HORIZONTAL);
+        display.setGravity(Gravity.CENTER_VERTICAL);
+        display.setBackground(Ui.rounded(this, Ui.DISPLAY, 22, 0));
+        display.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16));
+        display.setMinimumHeight(Ui.dp(this, 120));
+        avatarView = new PixelAvatar(this);
+        display.addView(avatarView, new LinearLayout.LayoutParams(Ui.dp(this, 88), Ui.dp(this, 88)));
+        statusView = new TextView(this);
+        statusView.setTextSize(17);
+        statusView.setLineSpacing(0, 1.2f);
+        statusView.setTextColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        statusParams.leftMargin = Ui.dp(this, 16);
+        display.addView(statusView, statusParams);
+        col.addView(display, Ui.row(this, 16));
 
         armButton = Ui.primary(this, "", v -> toggleArmed());
         col.addView(armButton, Ui.row(this, 16));
-        col.addView(Ui.button(this, s("말하기", "Talk to Muse"), v -> startTalk()), Ui.row(this, 8));
+        callButton = Ui.button(this, "", v -> toggleCall());
+        col.addView(callButton, Ui.row(this, 8));
+        callView = Ui.caption(this, "");
+        col.addView(callView, Ui.row(this, 8));
+        col.addView(Ui.button(this, s("대화 (음성 노트)", "Talk (voice note)"),
+                v -> startTalk()), Ui.row(this, 8));
         talkView = Ui.caption(this, "");
         col.addView(talkView, Ui.row(this, 8));
-        paintTalk();
+        paintVoice();
         paintStatus();
 
         MuseBridge bridge = PilotService.bridge();
@@ -152,8 +188,8 @@ public final class MainActivity extends Activity {
         col.addView(Ui.checkRow(this, 1, paired,
                 s("Muse 연결", "Connect Muse"),
                 paired ? s("연결됨: ", "Paired: ") + bridge.nodeId()
-                        : s("Muse가 말을 듣고 이 폰에서 할 일을 정합니다. 페어링 JSON을 가져오거나 다른 폰으로 블루투스 페어링하세요.",
-                            "Import pairing JSON, or pair over Bluetooth with a second phone."),
+                        : s("Muse가 말을 듣고 이 폰에서 할 일을 정합니다. 페어링 QR을 스캔하거나, JSON을 가져오거나, 다른 폰으로 블루투스 페어링하세요.",
+                            "Scan a pairing QR, import pairing JSON, or pair over Bluetooth with a second phone."),
                 s("페어링 열기", "Open pairing"), v -> showPairing()), Ui.row(this, 8));
 
         col.addView(Ui.checkRow(this, 2, a11y,
@@ -161,7 +197,10 @@ public final class MainActivity extends Activity {
                 s("Muse의 손과 눈입니다. 화면 글자 읽기, 누르기, 입력, 스크린샷을 맡습니다. 설정 → 접근성 → 설치된 앱 → MuseDive를 켜세요. ESP32 보드는 필요 없습니다.",
                         "Muse's hands and eyes. Settings > Accessibility > Installed apps > MuseDive. No ESP32 board needed."),
                 s("접근성 설정 열기", "Open accessibility settings"),
-                v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))), Ui.row(this, 8));
+                v -> {
+                    refreshOnResume = true;
+                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                }), Ui.row(this, 8));
 
         col.addView(Ui.checkRow(this, 3, notificationsOn(),
                 s("알림", "Notifications"),
@@ -171,8 +210,8 @@ public final class MainActivity extends Activity {
 
         col.addView(Ui.checkRow(this, 4, granted(Manifest.permission.RECORD_AUDIO),
                 s("마이크", "Microphone"),
-                s("음성 대화에만 씁니다. 말하기를 누른 동안만 녹음하고, 녹음은 이 폰에 남기지 않습니다.",
-                        "Voice turns only, only while you talk. Nothing is kept on this phone."),
+                s("실시간 통화와 음성 노트에만 씁니다. 통화가 연결된 동안, 또는 음성 노트를 녹음하는 동안만 열리고, 녹음과 자막은 이 폰에 남기지 않습니다.",
+                        "Realtime calls and voice notes only, only while one is running. Nothing is kept on this phone."),
                 s("마이크 허용", "Allow microphone"),
                 v -> requestPerms(new String[] {Manifest.permission.RECORD_AUDIO})), Ui.row(this, 8));
 
@@ -182,6 +221,8 @@ public final class MainActivity extends Activity {
                         "Only for Bluetooth pairing with a second phone."),
                 s("블루투스 권한", "Bluetooth permission"), v -> requestPerms(bluetoothPerms())), Ui.row(this, 8));
 
+
+        col.addView(bubbleRow(), Ui.row(this, 8));
 
         col.addView(Ui.monoLabel(this, "tools"), Ui.row(this, 24));
         col.addView(Ui.button(this, s("플랜 시험", "Plan test"), v -> showPlanTest()), Ui.row(this, 8));
@@ -195,6 +236,93 @@ public final class MainActivity extends Activity {
         setContentView(Ui.screen(this, col));
     }
 
+    /** Checklist row 6: two controls, so not a plain checkRow. */
+    private View bubbleRow() {
+        boolean canDraw = OverlayBubble.canDraw(this);
+        boolean enabled = PilotService.bubbleEnabled(this);
+        LinearLayout box = Ui.moduleBox(this);
+        TextView head = new TextView(this);
+        head.setText(String.format(Locale.US, "06  %s  %s",
+                canDraw && enabled ? "●" : "○", s("플로팅 버블", "Floating bubble")));
+        head.setTextSize(16);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        head.setTextColor(canDraw && enabled ? 0xFF21854D : Ui.ink(this));
+        box.addView(head);
+        box.addView(Ui.caption(this, s(
+                "대기 중에만 다른 앱 위에 아바타가 떠 있습니다. 누르면 실시간 통화 시작·종료, 길게 누르면 정지입니다. Muse가 폰을 조작하는 동안에는 터치가 통과해 조작을 가리지 않습니다. 없어도 상시 알림으로 정지할 수 있습니다."
+                        + (canDraw ? "" : " 시스템의 \"다른 앱 위에 표시\" 허용이 필요합니다."),
+                "The avatar floats over other apps only while waiting. Tap for the realtime call, long-press to stop. While Muse is operating the phone it lets touches through. The persistent notification stops everything either way."
+                        + (canDraw ? "" : " Needs the system \"display over other apps\" permission."))),
+                Ui.row(this, 4));
+        if (!canDraw) {
+            box.addView(Ui.button(this, s("다른 앱 위에 표시 허용", "Allow display over other apps"),
+                    v -> {
+                        refreshOnResume = true;
+                        startActivity(OverlayBubble.permissionIntent(this));
+                    }), Ui.row(this, 10));
+        }
+        box.addView(Ui.button(this,
+                enabled ? s("버블 끄기", "Turn the bubble off") : s("버블 켜기", "Turn the bubble on"),
+                v -> {
+                    PilotService.setBubbleEnabled(this, !PilotService.bubbleEnabled(this));
+                    showHome();
+                }), Ui.row(this, 8));
+        return box;
+    }
+
+    private void paintVoice() {
+        paintCall();
+        paintTalk();
+        if (avatarView != null) avatarView.setMood(PilotService.currentMood());
+    }
+
+    private void paintCall() {
+        RealtimeCall call = PilotService.call();
+        boolean active = call != null && call.active();
+        if (callButton != null) {
+            callButton.setText(active ? s("통화 종료", "End the call")
+                    : s("실시간 통화", "Realtime call"));
+            callButton.setBackground(Ui.rounded(this,
+                    active ? Ui.RED : Ui.key(this), 10, Ui.border(this)));
+        }
+        if (callView == null) return;
+        // The detail is shown as it came, refusal included: a server that does
+        // not admit paired devices to realtime voice answers 404, and saying
+        // so beats a spinner. The voice note below still works.
+        StringBuilder sb = new StringBuilder(PilotService.callDetail());
+        if (!PilotService.callUserText().isEmpty()) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(s("나: ", "you: ")).append(PilotService.callUserText());
+        }
+        if (!PilotService.callMuseText().isEmpty()) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append("Muse: ").append(PilotService.callMuseText());
+        }
+        callView.setText(sb.toString());
+    }
+
+    private void toggleCall() {
+        PilotService.ensureBridge(this);
+        if (PilotService.call().active()) {
+            PilotService.endCall();
+            return;
+        }
+        if (!"home".equals(screen)) showHome();
+        if (!PilotService.bridge().isPaired()) {
+            showPairing();
+            return;
+        }
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            requestPerms(new String[] {Manifest.permission.RECORD_AUDIO});
+            PilotService.noteCallDetail(s("마이크를 허용한 뒤 실시간 통화를 다시 눌러 주세요.",
+                    "Allow the microphone, then press realtime call again."));
+            return;
+        }
+        if (!PilotService.running()) PilotService.start(this); // a call prepares first
+        PilotService.startCall(this);   // a refusal is already the call detail
+        paintVoice();
+    }
+
     private void paintStatus() {
         if (statusView == null) return;
         MuseBridge b = PilotService.bridge();
@@ -206,6 +334,7 @@ public final class MainActivity extends Activity {
         String last = AppState.lastCommand == null || AppState.lastCommand.isEmpty()
                 ? "" : "\n" + s("마지막 명령: ", "last: ") + AppState.lastCommand;
         statusView.setText(head + "\n" + PilotService.statusText() + node + last);
+        if (avatarView != null) avatarView.setMood(PilotService.currentMood());
         if (armButton != null) {
             boolean armed = AppState.isArmed();
             armButton.setText(armed ? s("정지", "Stop") : s("준비하고 대기", "Prepare and wait"));
@@ -215,16 +344,19 @@ public final class MainActivity extends Activity {
 
     private void paintTalk() {
         if (talkView == null) return;
-        StringBuilder sb = new StringBuilder(talkStatus);
-        if (!talkHeard.isEmpty()) sb.append("\n").append(s("들은 말: ", "heard: ")).append(talkHeard);
-        if (!talkReply.isEmpty()) sb.append("\n").append(s("Muse: ", "Muse: ")).append(talkReply);
+        StringBuilder sb = new StringBuilder(PilotService.talkStatus());
+        if (!PilotService.talkHeard().isEmpty()) {
+            sb.append("\n").append(s("들은 말: ", "heard: ")).append(PilotService.talkHeard());
+        }
+        if (!PilotService.talkReply().isEmpty()) {
+            sb.append("\nMuse: ").append(PilotService.talkReply());
+        }
         talkView.setText(sb.toString());
     }
 
     private void toggleArmed() {
         if (AppState.isArmed() || PilotService.running()) {
-            talker.cancel();
-            PilotService.stop(this);
+            PilotService.stop(this);   // hangs the call up and cancels a note too
             showHome();
             return;
         }
@@ -243,8 +375,15 @@ public final class MainActivity extends Activity {
     private void startTalk() {
         talkWhenReady = false;
         if (!"home".equals(screen)) showHome();
+        PilotService.ensureBridge(this);
+        TalkController talker = PilotService.talker();
         if (talker.busy()) {
             talker.talk(); // listening: finish and send; otherwise cancel
+            return;
+        }
+        if (PilotService.call().active()) {
+            PilotService.noteTalkStatus(s("실시간 통화 중에는 음성 노트를 보낼 수 없습니다. 통화를 먼저 종료해 주세요.",
+                    "No voice note during a realtime call. End the call first."));
             return;
         }
         MuseBridge b = PilotService.ensureBridge(this);
@@ -254,14 +393,12 @@ public final class MainActivity extends Activity {
         }
         if (!granted(Manifest.permission.RECORD_AUDIO)) {
             requestPerms(new String[] {Manifest.permission.RECORD_AUDIO});
-            talkStatus = s("마이크를 허용한 뒤 말하기를 다시 눌러 주세요.",
-                    "Allow the microphone, then press talk again.");
-            paintTalk();
+            PilotService.noteTalkStatus(s("마이크를 허용한 뒤 대화를 다시 눌러 주세요.",
+                    "Allow the microphone, then press talk again."));
             return;
         }
-        talkHeard = "";
-        talkReply = "";
         if (!PilotService.running()) PilotService.start(this); // talk prepares first
+        PilotService.prepareVoiceNote();
         talker.talk();
     }
 
@@ -272,6 +409,10 @@ public final class MainActivity extends Activity {
         statusView = null;
         armButton = null;
         talkView = null;
+        callView = null;
+        callButton = null;
+        avatarView = null;
+        pairingNote = null;
         LinearLayout col = Ui.column(this);
         col.addView(Ui.button(this, s("← 돌아가기", "← Back"), v -> showHome()));
         col.addView(Ui.title(this, title), Ui.row(this, 16));
@@ -283,11 +424,22 @@ public final class MainActivity extends Activity {
         MuseBridge bridge = PilotService.ensureBridge(this);
         TextView note = Ui.caption(this, bridge.isPaired()
                 ? s("이미 연결돼 있습니다: ", "Already paired: ") + bridge.nodeId()
-                : s("두 가지 길이 있습니다. PC에서 한 번 페어링해 만든 JSON을 가져오거나, Muse 앱이 있는 다른 폰으로 블루투스 페어링하세요. 이 폰 혼자서는 자기 자신과 페어링할 수 없습니다. QR 스캔은 무의존성 빌드라 없습니다.",
-                        "Import pairing JSON made on a PC, or pair over Bluetooth with a second phone. No QR scan in this zero-dependency build."));
+                : s("세 가지 길이 있습니다. 페어링 QR을 스캔하거나, PC에서 한 번 페어링해 만든 JSON을 가져오거나, Muse 앱이 있는 다른 폰으로 블루투스 페어링하세요. 이 폰 혼자서는 자기 자신과 페어링할 수 없습니다.",
+                        "Scan a pairing QR, import pairing JSON made on a PC, or pair over Bluetooth with a second phone. This phone cannot pair with itself."));
         col.addView(note, Ui.row(this, 8));
 
-        col.addView(Ui.monoLabel(this, "01 json"), Ui.row(this, 24));
+        col.addView(Ui.monoLabel(this, "01 qr"), Ui.row(this, 24));
+        col.addView(Ui.caption(this, s(
+                "페어링 JSON이 담긴 QR을 이 폰 카메라로 읽습니다. 카메라 권한은 스캔 화면에서만 묻고, 읽은 내용은 저장도 기록도 하지 않습니다. QR에 토큰이 들어 있으니 남의 화면에 띄운 코드는 스캔하지 마세요.",
+                "Reads a QR carrying pairing JSON with this phone's camera. Camera permission is asked on the scan screen only, and nothing read is stored or logged. A pairing QR carries tokens: do not scan one off someone else's screen.")),
+                Ui.row(this, 8));
+        pairingNote = Ui.caption(this, "");
+        col.addView(Ui.primary(this, s("QR 코드 스캔", "Scan a QR code"),
+                v -> startActivityForResult(new Intent(this, QrScanActivity.class), REQ_QR)),
+                Ui.row(this, 8));
+        col.addView(pairingNote, Ui.row(this, 8));
+
+        col.addView(Ui.monoLabel(this, "02 json"), Ui.row(this, 24));
         EditText json = Ui.field(this, s("페어링 JSON 붙여넣기", "Paste pairing JSON"), false, true);
         col.addView(json, Ui.row(this, 8));
         TextView jsonNote = Ui.caption(this, "");
@@ -305,7 +457,7 @@ public final class MainActivity extends Activity {
         }), Ui.row(this, 8));
         col.addView(jsonNote, Ui.row(this, 8));
 
-        col.addView(Ui.monoLabel(this, "02 bluetooth"), Ui.row(this, 24));
+        col.addView(Ui.monoLabel(this, "03 bluetooth"), Ui.row(this, 24));
         col.addView(Ui.caption(this, s(
                 "Muse SDK 토큰(mgst_…)을 넣고 시작하세요. 다른 폰의 Muse 앱에서 커뮤니티 기기를 허용하고 MG-and 를 고른 뒤 \"Use current connection\"을 누르세요. 페어링 동안 이 폰의 블루투스 이름이 잠시 MG-and 로 바뀌었다가 돌아옵니다.",
                 "Enter your Muse SDK token and start. On the other phone, allow community devices, pick MG-and, then \"Use current connection\". This phone's Bluetooth name becomes MG-and during pairing and is restored after.")),
@@ -358,6 +510,23 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQ_QR) {
+            if (result != RESULT_OK || data == null) return;   // backed out; nothing to say
+            String text = data.getStringExtra(QrScanActivity.EXTRA_QR_TEXT);
+            String err = text == null || text.trim().isEmpty()
+                    ? s("QR에서 읽은 내용이 없습니다.", "That QR carried nothing.")
+                    : PilotService.ensureBridge(this).importPairingJson(text.trim());
+            if (err == null) {
+                showHome();
+            } else if (pairingNote != null) {
+                // The code's contents are never echoed back: a pairing QR, or a
+                // near miss of one, carries tokens.
+                pairingNote.setText(s("이 QR로는 페어링하지 못했습니다: ", "That QR did not pair: ") + err
+                        + s(". 페어링 JSON이 담긴 QR인지 확인하거나, JSON 붙여넣기를 쓰세요.",
+                                ". Check it is a pairing-JSON QR, or paste the JSON instead."));
+            }
+            return;
+        }
         if (request != REQ_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         new Thread(() -> {
@@ -379,7 +548,7 @@ public final class MainActivity extends Activity {
             String done = err;
             main.post(() -> {
                 if (done == null) showHome();
-                else if (bleView != null) bleView.setText(done);
+                else if (pairingNote != null) pairingNote.setText(done);
             });
         }, "musedive-import").start();
     }
@@ -406,8 +575,8 @@ public final class MainActivity extends Activity {
                 String result;
                 try {
                     PilotService.ensureBridge(this);
-                    Map<String, Object> r = AppState.runLocally(() -> PilotService.controller()
-                            .handle("phone.run", Json.obj("plan", text)));
+                    Map<String, Object> r = AppState.runLocally(
+                            () -> PilotService.executeCommand("phone.run", Json.obj("plan", text)));
                     result = Json.stringify(r);
                 } catch (RuntimeException e) {
                     result = s("오류: ", "Error: ") + e;
@@ -466,8 +635,8 @@ public final class MainActivity extends Activity {
                 String result;
                 try {
                     PilotService.ensureBridge(this);
-                    Map<String, Object> r = AppState.runLocally(() -> PilotService.controller()
-                            .handle("phone.tap", Json.obj("x", x, "y", y)));
+                    Map<String, Object> r = AppState.runLocally(
+                            () -> PilotService.executeCommand("phone.tap", Json.obj("x", x, "y", y)));
                     result = Json.bool(r, "ok", false)
                             ? s("탭을 보냈습니다 (" + x + ", " + y + " px).", "Tap sent (" + x + ", " + y + " px).")
                             : s("탭 실패: ", "Tap failed: ") + Json.str(r, "error", "?");

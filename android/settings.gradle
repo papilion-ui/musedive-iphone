@@ -1,4 +1,4 @@
-// MuseDive for Android. One module, no library dependencies.
+// MuseDive for Android. One module, one library dependency (ZXing core).
 pluginManagement {
     repositories {
         google()

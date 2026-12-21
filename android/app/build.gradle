@@ -37,6 +37,12 @@ android {
 }
 
 dependencies {
-    // Zero runtime dependencies: own JSON, own WebSocket, own X25519, platform UI.
+    // One runtime dependency, and it earns its place: ZXing core decodes the
+    // pairing QR. Pure Java, no transitive dependencies, Apache-2.0, no Play
+    // services - a QR decoder is not something to hand-roll next to the own
+    // JSON, own WebSocket and own X25519. Camera2 is platform, so there is no
+    // CameraX. build-local.sh fetches this same jar from Maven Central and
+    // checks its SHA256; keep the version in step with it.
+    implementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.13.2'
 }

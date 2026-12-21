@@ -19,8 +19,10 @@ import java.util.Locale;
 /**
  * Programmatic views in upstream's Instrument style (docs/DESIGN.md), kept plain:
  * grey body, one black display surface, orange only for the primary action and
- * red for stop, green lamps for done. Colours and radii are the documented ones;
- * the pixel avatar, haptics and animated display are not ported.
+ * red for stop, green lamps for done. Colours and radii are the documented ones.
+ * The pixel avatar on the display surface is an original drawing for this port
+ * (PixelAvatar says why it is not upstream's); haptics beyond the bubble's long
+ * press are not ported.
  *
  * <p>Korean is the default language of this port. {@link #s(String, String)} picks
  * the English text only on an English device — a deliberately small substitute
@@ -125,18 +127,6 @@ final class Ui {
         return t;
     }
 
-    /** The black display surface: status lives here, white on black in both themes. */
-    static TextView display(Context c, String s) {
-        TextView t = new TextView(c);
-        t.setText(s);
-        t.setTextSize(17);
-        t.setLineSpacing(0, 1.2f);
-        t.setTextColor(0xFFFFFFFF);
-        t.setBackground(rounded(c, DISPLAY, 22, 0));
-        t.setPadding(dp(c, 20), dp(c, 20), dp(c, 20), dp(c, 20));
-        t.setMinHeight(dp(c, 120));
-        return t;
-    }
 
     static LinearLayout moduleBox(Context c) {
         LinearLayout l = column(c);

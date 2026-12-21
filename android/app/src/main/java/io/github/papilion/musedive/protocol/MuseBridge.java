@@ -109,6 +109,131 @@ public final class MuseBridge {
         return s.voiceTurn(body, VoiceProtocol.SIDE_CHAT_SESSION_ID, cb);
     }
 
+    // ---- voice-only connection for a realtime call (RealtimeProtocol) ----
+
+    /** Why a voice connection could not be opened. {@code code} is one of
+     *  not_paired, needs_wait (device token expired; the normal connection
+     *  refreshes it), vm, noise; {@code status} is the HTTP status when one
+     *  was seen, else 0. Never carries a token or a server message. */
+    public static final class VoiceOpenException extends Exception {
+        public final String code;
+        public final int status;
+        VoiceOpenException(String code, int status) { super(code); this.code = code; this.status = status; }
+    }
+
+    /** One dedicated Noise connection for one realtime voice call, following
+     *  the SDK's voice-only transport (linux/README.md "Realtime voice") and
+     *  the upstream admission probe: the upgrade query carries
+     *  {@code app_id=hatch-web}, and the connection never opens the control
+     *  stream or sends {@code link.register}, so it cannot replace the normal
+     *  gadget connection for the same device identity. The identity is used
+     *  only for call attribution. Credentials stay inside this class; callers
+     *  get streams and frames, never tokens. All sends hold one lock, so
+     *  Noise nonce order is wire order even with a microphone thread and a
+     *  hang-up racing. */
+    public static final class VoiceConnection {
+        private final WebSocketClient ws;
+        private final Noise.Transport transport;
+        private final String deviceId;
+        private final Object sendLock = new Object();
+
+        private VoiceConnection(WebSocketClient ws, Noise.Transport t, String deviceId) {
+            this.ws = ws; this.transport = t; this.deviceId = deviceId;
+        }
+        public String deviceId() { return deviceId; }
+
+        private List<Noise.Header> requestHeaders(String content, String accept) {
+            return Arrays.asList(
+                    new Noise.Header("x-request-id",
+                            "musedive-" + UUID.randomUUID().toString().toLowerCase()),
+                    new Noise.Header("x-app-id", RealtimeProtocol.APP_ID),
+                    new Noise.Header("content-type", content),
+                    new Noise.Header("accept", accept));
+        }
+        /** Open the call's NDJSON stream (request body stays open). */
+        public long startNdjsonStream(String path) throws Exception {
+            synchronized (sendLock) {
+                Noise.Sent sent = transport.startStream("POST", path, Noise.SERVICE_DAEMON,
+                        requestHeaders("application/x-ndjson; charset=utf-8", "application/x-ndjson"));
+                for (byte[] f : sent.frames) ws.sendBinary(f);
+                return sent.streamId;
+            }
+        }
+        public void sendStreamBody(long streamId, byte[] data, boolean endBody) throws Exception {
+            synchronized (sendLock) {
+                for (byte[] f : transport.bodyChunk(streamId, data, Noise.SERVICE_DAEMON, endBody))
+                    ws.sendBinary(f);
+            }
+        }
+        /** One complete JSON request on its own stream; returns the stream id. */
+        public long postJson(String path, byte[] body) throws Exception {
+            synchronized (sendLock) {
+                Noise.Sent sent = transport.httpRequest("POST", path, body, Noise.SERVICE_DAEMON,
+                        requestHeaders("application/json", "application/json"));
+                for (byte[] f : sent.frames) ws.sendBinary(f);
+                return sent.streamId;
+            }
+        }
+        public void resetStream(long streamId) {
+            try {
+                synchronized (sendLock) {
+                    for (byte[] f : transport.reset(streamId, Noise.SERVICE_DAEMON,
+                            Noise.RESET_CANCELLED, "call over")) ws.sendBinary(f);
+                }
+            } catch (Exception ignored) { }
+        }
+        /** Blocking. Null for a frame with nothing to deliver yet (keep reading). */
+        public Noise.Frame receive() throws Exception {
+            return transport.decryptFrame(ws.receiveBinary());
+        }
+        public void ping() { ws.ping(); }
+        public void close() { ws.close(); }
+    }
+
+    /** Blocking; call off the UI thread. Does a fresh VM lookup with the
+     *  stored pairing (the live control session is untouched) and completes
+     *  the Noise handshake. An expired device token is reported as needs_wait
+     *  rather than refreshed here: the normal connection owns rotation, as in
+     *  the SDK ("let the normal service refresh it first"). */
+    public VoiceConnection openVoiceConnection() throws VoiceOpenException {
+        PairingRecord current = record;
+        if (current == null) throw new VoiceOpenException("not_paired", 0);
+        Object[] fetched = fetchVms(current);
+        @SuppressWarnings("unchecked") List<PairingRecord.Vm> vms = (List<PairingRecord.Vm>) fetched[0];
+        Integer http = (Integer) fetched[1];
+        if (http != null && http == 401) throw new VoiceOpenException("needs_wait", 401);
+        Object[] selected = PairingRecord.VmSelector.select(vms, current.preferred_vm_id);
+        if (selected == null) throw new VoiceOpenException("vm", http == null ? 0 : http);
+        PairingRecord.Vm vm = (PairingRecord.Vm) selected[0];
+        String sessionId = (String) selected[1];
+        WebSocketClient ws = new WebSocketClient();
+        try {
+            ws.connect(PairingRecord.ServerHosts.noiseHost(current.noise_host),
+                    "/v1/noise?vm_id=" + WebSocketClient.queryValue(sessionId)
+                            + "&app_id=" + RealtimeProtocol.APP_ID,
+                    headers("Authorization", "Bearer " + vm.vmAuthToken, "User-Agent", USER_AGENT));
+            Noise.Initiator ini = new Noise.Initiator();
+            ini.initialize();
+            ws.sendBinary(ini.writeMessage1());
+            ini.readMessage2(ws.receiveBinary());
+            ws.sendBinary(ini.writeMessage3());
+            PairingRecord now = record;
+            if (now == null || !now.node_id.equals(current.node_id)) {
+                ws.close();
+                throw new VoiceOpenException("not_paired", 0);
+            }
+            return new VoiceConnection(ws, ini.split(), current.node_id);
+        } catch (VoiceOpenException e) {
+            throw e;
+        } catch (WebSocketClient.HttpStatus e) {
+            ws.close();
+            throw new VoiceOpenException("noise", e.status);
+        } catch (Exception e) {
+            ws.close();
+            throw new VoiceOpenException("noise", 0);
+        }
+    }
+
     private void connectionLoop() {
         double backoff = 2;
         while (wantConnected) {

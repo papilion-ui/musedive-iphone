@@ -12,7 +12,18 @@
 
     <!-- Voice turns; only while the user talks -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- No CAMERA: camera.capture is a screenshot, as upstream. -->
+
+    <!-- QR scanning, and only that: asked for on the scan screen itself, so a
+         user who never scans is never asked. camera.capture stays a
+         screenshot, as upstream; nothing here opens the camera in the
+         background. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- The floating bubble over other apps, if the user turns it on. Granted
+         on a system screen, never assumed: OverlayBubble.show() returns false
+         without it, and the persistent notification carries the state either
+         way. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- The waiting foreground service and its persistent notification.
          Types: dataSync (long-lived connections), microphone (voice turn while
@@ -39,6 +50,8 @@
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- No camera, no QR scan; paste and Bluetooth pairing still work. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:label="MuseDive"
@@ -59,6 +72,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- One QR code, text back to the caller. Portrait, because the
+             preview letterboxing is written for one orientation. -->
+        <activity
+            android:name=".app.QrScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
 
         <service
             android:name=".app.PilotService"
