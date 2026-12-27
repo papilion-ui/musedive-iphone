@@ -238,6 +238,9 @@ def cmd_evidence(order, label, link):
 
 def cmd_evidence_verify(order):
     rows = load(EVIDENCE_DIR / f"{order}.jsonl")
+    if not rows:
+        print(f"EVIDENCE_MISSING {order}")
+        sys.exit(4)
     prev = ""
     for i, r in enumerate(rows):
         if r.get("prev_hash") != prev or r.get("hash") != chain_hash(prev, r):
