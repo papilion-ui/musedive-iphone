@@ -6,7 +6,9 @@ import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.app.KeyguardManager;
 import android.content.Intent;
+import android.os.PowerManager;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -225,6 +227,21 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
     /** Cheap: is there a readable tree right now, without walking it? */
     public boolean hasReadableRoot() {
         return root() != null;
+    }
+
+    /** off / locked / no_window / on — never collapse these into one error. */
+    public String screenState() {
+        boolean interactive = true;
+        boolean locked = false;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) interactive = pm.isInteractive();
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null) locked = km.isKeyguardLocked();
+        } catch (RuntimeException ignored) {
+            // State unknown: fall through to the window check.
+        }
+        return ScreenLogic.classifyScreenState(interactive, locked, root() != null);
     }
 
     private List<Entry> entries(AccessibilityNodeInfo root) {
@@ -533,6 +550,11 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
     }
 
     private ClickTarget clickAncestor(AccessibilityNodeInfo node, int x, int y) {
+        return clickAncestor(node, x, y, null);
+    }
+
+    private ClickTarget clickAncestor(AccessibilityNodeInfo node, int x, int y,
+                                      java.util.Set<String> excludeKeys) {
         int[] size = displaySize();
         Rect bounds = new Rect();
         for (int up = 0; node != null && up <= MAX_DEPTH; up++, node = node.getParent()) {
@@ -541,6 +563,7 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
             if (!bounds.contains(x, y)) continue;
             if (!ScreenLogic.plausibleClickAncestor(
                     bounds.width(), bounds.height(), size[0], size[1])) continue;
+            if (excludeKeys != null && excludeKeys.contains(targetKey(node))) continue;
             return new ClickTarget(node, up);
         }
         return null;
@@ -702,37 +725,60 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
         public final String error;
         /** Ancestor depth that took ACTION_CLICK (0 = node itself), -1 for a gesture. */
         public final int ancestorDepth;
+        /** Bounds+class of the node that took the action, to exclude on retry. */
+        public final String targetKey;
         TapResult(boolean ok, int x, int y, String how, String error) {
-            this(ok, x, y, how, error, -1);
+            this(ok, x, y, how, error, -1, null);
         }
         TapResult(boolean ok, int x, int y, String how, String error, int ancestorDepth) {
+            this(ok, x, y, how, error, ancestorDepth, null);
+        }
+        TapResult(boolean ok, int x, int y, String how, String error, int ancestorDepth,
+                  String targetKey) {
             this.ok = ok; this.x = x; this.y = y; this.how = how; this.error = error;
-            this.ancestorDepth = ancestorDepth;
+            this.ancestorDepth = ancestorDepth; this.targetKey = targetKey;
         }
         static TapResult failed(String error) { return new TapResult(false, 0, 0, null, error); }
     }
 
-    /** One gesture, waited for. False when the system refused or cancelled it. */
-    public boolean gesture(Path path, long durationMs) {
-        if (!AppState.isArmed()) return false;
+    /** A dispatched gesture awaiting its callback: completed/cancelled/timeout. */
+    public static final class GestureRun {
+        final CountDownLatch done = new CountDownLatch(1);
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        final boolean sent;
+        final long durationMs;
+        GestureRun(boolean sent, long durationMs) { this.sent = sent; this.durationMs = durationMs; }
+        /** completed | cancelled | timeout | not_sent */
+        public String awaitOutcome() {
+            if (!sent) return "not_sent";
+            try {
+                if (!done.await(durationMs + 800, TimeUnit.MILLISECONDS)) return "timeout";
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "timeout";
+            }
+            return completed.get() ? "completed" : "cancelled";
+        }
+    }
+
+    public GestureRun gestureAsync(Path path, long durationMs) {
+        if (!AppState.isArmed()) return new GestureRun(false, durationMs);
         GestureDescription description = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, Math.max(1, durationMs)))
                 .build();
-        CountDownLatch done = new CountDownLatch(1);
-        AtomicBoolean ok = new AtomicBoolean(false);
+        GestureRun run = new GestureRun(true, durationMs);
         boolean sent = dispatchGesture(description, new GestureResultCallback() {
-            @Override public void onCompleted(GestureDescription d) { ok.set(true); done.countDown(); }
-            @Override public void onCancelled(GestureDescription d) { done.countDown(); }
+            @Override public void onCompleted(GestureDescription d) {
+                run.completed.set(true); run.done.countDown();
+            }
+            @Override public void onCancelled(GestureDescription d) { run.done.countDown(); }
         }, null);
-        if (!sent) return false;
-        try {
-            // Callback normally lands at durationMs; +800 ms grace, not +3 s:
-            // a lost callback used to add 3 s to every scroll fallback attempt.
-            return done.await(durationMs + 800, TimeUnit.MILLISECONDS) && ok.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+        return sent ? run : new GestureRun(false, durationMs);
+    }
+
+    /** One gesture, waited for. False when the system refused or cancelled it. */
+    public boolean gesture(Path path, long durationMs) {
+        return "completed".equals(gestureAsync(path, durationMs).awaitOutcome());
     }
 
     private static Path point(float x, float y) {
@@ -750,19 +796,30 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
                                   long longPressMs) {
         int x = clampX(rawX);
         int y = clampY(rawY);
-        TapIndicator.show(this, x, y, foregroundPackage());
-        boolean ok;
+        // Dispatch BEFORE showing the indicator: the bubble window is
+        // touchable until the indicator's NOT_TOUCHABLE flag lands on
+        // the main thread, and a gesture racing that move can hit the
+        // bubble instead of the app (cancelled/no-response taps,
+        // 2026-12-30). The disc still shows at the point, held after.
+        String outcome;
         if (longPressMs >= 100) {
-            ok = gesture(point(x, y), Math.min(2000, longPressMs));
+            GestureRun run = gestureAsync(point(x, y), Math.min(2000, longPressMs));
+            TapIndicator.show(this, x, y, foregroundPackage());
+            outcome = run.awaitOutcome();
         } else {
-            ok = gesture(point(x, y), 60);
-            if (ok && doubleTap) {
+            GestureRun run = gestureAsync(point(x, y), 80);
+            TapIndicator.show(this, x, y, foregroundPackage());
+            outcome = run.awaitOutcome();
+            if ("completed".equals(outcome) && doubleTap) {
                 Waits.sleep(100);
-                ok = gesture(point(x, y), 60);
+                outcome = gestureAsync(point(x, y), 80).awaitOutcome();
             }
         }
-        return ok ? new TapResult(true, x, y, "gesture", null)
-                : TapResult.failed(AppState.isArmed() ? "the system refused the tap gesture" : Waits.STOPPED);
+        if ("completed".equals(outcome)) return new TapResult(true, x, y, "gesture", null);
+        if (!AppState.isArmed()) return TapResult.failed(Waits.STOPPED);
+        // Cancelled/timeout is not proof nothing happened (the app may
+        // have opened); the caller checks the screen before failing.
+        return TapResult.failed("gesture " + outcome);
     }
 
     /**
@@ -771,26 +828,34 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
      * caller then falls back to the gesture; a refused click is not an
      * attempt that could have had an effect.
      */
-    public TapResult clickEntry(Entry entry) {
+    public TapResult clickEntry(Entry entry) { return clickEntry(entry, null); }
+
+    /** As clickEntry, skipping targets already tried without effect. */
+    public TapResult clickEntry(Entry entry, java.util.Set<String> excludeKeys) {
         if (!AppState.isArmed() || entry == null) return null;
         int x = entry.item.x;
         int y = entry.item.y;
-        // Try the nearest ancestor first, then higher ones if it refuses:
-        // a merged semantics node can advertise the click and still
-        // decline it while its parent row would take it.
         AccessibilityNodeInfo node = entry.node;
         for (int up = 0; node != null && up <= MAX_DEPTH; up++, node = node.getParent()) {
-            ClickTarget target = clickAncestor(node, x, y);
+            ClickTarget target = clickAncestor(node, x, y, excludeKeys);
             if (target == null) return null;
             TapIndicator.show(this, x, y, foregroundPackage());
             if (target.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return new TapResult(true, x, y, "click", null, up + target.depth);
+                return new TapResult(true, x, y, "click", null, up + target.depth,
+                        targetKey(target.node));
             }
-            // Advance past the refusing ancestor and look higher.
             node = target.node;
             up += target.depth;
         }
         return null;
+    }
+
+    static String targetKey(AccessibilityNodeInfo node) {
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        CharSequence cls = node.getClassName();
+        return b.left + "," + b.top + "," + b.right + "," + b.bottom + "/"
+                + (cls == null ? "" : cls);
     }
 
     /**
@@ -802,6 +867,37 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
      * only answer ACTION_CLICK simply ignored.
      */
     public TapResult clickPoint(double rawX, double rawY) {
+        return clickPoint(rawX, rawY, null);
+    }
+
+    public TapResult clickPoint(double rawX, double rawY, java.util.Set<String> excludeKeys) {
+        return pointAction(rawX, rawY, false, excludeKeys);
+    }
+
+    /** ACTION_LONG_CLICK at a point (coordinate long-press parity with label). */
+    public TapResult longClickPoint(double rawX, double rawY, java.util.Set<String> excludeKeys) {
+        return pointAction(rawX, rawY, true, excludeKeys);
+    }
+
+    public TapResult longClickEntry(Entry entry, java.util.Set<String> excludeKeys) {
+        if (!AppState.isArmed() || entry == null) return null;
+        int x = entry.item.x, y = entry.item.y;
+        AccessibilityNodeInfo node = entry.node;
+        for (int up = 0; node != null && up <= MAX_DEPTH; up++, node = node.getParent()) {
+            if (!supportsLongClick(node)) continue;
+            Rect b = new Rect(); node.getBoundsInScreen(b);
+            if (!b.contains(x, y)) continue;
+            if (excludeKeys != null && excludeKeys.contains(targetKey(node))) continue;
+            TapIndicator.show(this, x, y, foregroundPackage());
+            if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                return new TapResult(true, x, y, "long_click", null, up, targetKey(node));
+            }
+        }
+        return null;
+    }
+
+    private TapResult pointAction(double rawX, double rawY, boolean longClick,
+                                  java.util.Set<String> excludeKeys) {
         if (!AppState.isArmed()) return null;
         int x = clampX(rawX);
         int y = clampY(rawY);
@@ -829,24 +925,50 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
                 if (child != null) stack.push(new Object[]{child, depth + 1});
             }
         }
-        candidates.sort((a, b) -> {
-            Rect ra = new Rect(); a.getBoundsInScreen(ra);
-            Rect rb = new Rect(); b.getBoundsInScreen(rb);
-            long areaA = (long) ra.width() * ra.height();
-            long areaB = (long) rb.width() * rb.height();
-            return Long.compare(areaA, areaB);
-        });
-        Set<AccessibilityNodeInfo> tried = new HashSet<>();
-        int triedCount = 0;
+        // Resolve each candidate to its action ancestor first, then try
+        // the smallest ancestor (the actual button/row) first — smallest
+        // candidate first could pick a decorative child whose ancestor
+        // is a big container that swallows the click with no effect.
+        java.util.Map<String, ClickTarget> byKey = new java.util.LinkedHashMap<>();
         for (AccessibilityNodeInfo candidate : candidates) {
-            if (triedCount >= 12) break;
-            ClickTarget target = clickAncestor(candidate, x, y);
-            if (target == null || !tried.add(target.node)) continue;
-            triedCount++;
+            ClickTarget target = longClick
+                    ? longClickAncestor(candidate, x, y, excludeKeys)
+                    : clickAncestor(candidate, x, y, excludeKeys);
+            if (target != null) byKey.putIfAbsent(targetKey(target.node), target);
+        }
+        List<ClickTarget> targets = new ArrayList<>(byKey.values());
+        targets.sort((a, b) -> {
+            Rect ra = new Rect(); a.node.getBoundsInScreen(ra);
+            Rect rb = new Rect(); b.node.getBoundsInScreen(rb);
+            return Long.compare((long) ra.width() * ra.height(),
+                    (long) rb.width() * rb.height());
+        });
+        int triedCount = 0;
+        for (ClickTarget target : targets) {
+            if (triedCount++ >= 12) break;
             TapIndicator.show(this, x, y, foregroundPackage());
-            if (target.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return new TapResult(true, x, y, "click", null, target.depth);
+            int action = longClick ? AccessibilityNodeInfo.ACTION_LONG_CLICK
+                    : AccessibilityNodeInfo.ACTION_CLICK;
+            if (target.node.performAction(action)) {
+                return new TapResult(true, x, y, longClick ? "long_click" : "click",
+                        null, target.depth, targetKey(target.node));
             }
+        }
+        return null;
+    }
+
+    private ClickTarget longClickAncestor(AccessibilityNodeInfo node, int x, int y,
+                                          java.util.Set<String> excludeKeys) {
+        int[] size = displaySize();
+        Rect bounds = new Rect();
+        for (int up = 0; node != null && up <= MAX_DEPTH; up++, node = node.getParent()) {
+            if (!supportsLongClick(node)) continue;
+            node.getBoundsInScreen(bounds);
+            if (!bounds.contains(x, y)) continue;
+            if (!ScreenLogic.plausibleClickAncestor(
+                    bounds.width(), bounds.height(), size[0], size[1])) continue;
+            if (excludeKeys != null && excludeKeys.contains(targetKey(node))) continue;
+            return new ClickTarget(node, up);
         }
         return null;
     }
@@ -860,6 +982,10 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
         if (!doubleTap && longPressMs < 100) {
             TapResult clicked = clickPoint(rawX, rawY);
             if (clicked != null) return clicked;
+        }
+        if (longPressMs >= 100) {
+            TapResult longClicked = longClickPoint(rawX, rawY, null);
+            if (longClicked != null) return longClicked;
         }
         return gesturePoint(rawX, rawY, doubleTap, longPressMs);
     }
@@ -876,14 +1002,8 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
         int y = entry.item.y;
         if (doubleTap) return gesturePoint(x, y, true, 0);
         if (longPressMs >= 100) {
-            AccessibilityNodeInfo node = entry.node;
-            for (int up = 0; node != null && up <= MAX_DEPTH; up++, node = node.getParent()) {
-                if (supportsLongClick(node)
-                        && node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-                    TapIndicator.show(this, x, y, foregroundPackage());
-                    return new TapResult(true, x, y, "long_click", null, up);
-                }
-            }
+            TapResult longClicked = longClickEntry(entry, null);
+            if (longClicked != null) return longClicked;
             return gesturePoint(x, y, false, longPressMs);
         }
         TapResult clicked = clickEntry(entry);

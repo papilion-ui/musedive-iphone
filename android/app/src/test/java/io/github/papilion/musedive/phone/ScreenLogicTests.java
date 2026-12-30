@@ -488,4 +488,28 @@ public class ScreenLogicTests {
                 1080, 2400));
         assertFalse(ScreenLogic.samePlace(a, null, 1080, 2400));
     }
+
+    @Test
+    public void labelTapRanksButtonOverTitle() {
+        ScreenLogic.Item title = item("앱을 설치하시겠습니까?", 540, 1747);
+        ScreenLogic.Item button = new ScreenLogic.Item("설치", 760, 2157, 200, 80,
+                true, false, false, true, false, false, false, false, false, null);
+        java.util.List<ScreenLogic.Item> hits =
+                ScreenLogic.labelMatches(screen(title, button), "설치");
+        assertEquals(1, hits.size());
+        assertEquals("설치", hits.get(0).text);
+        // Title alone is not a tap target for the word inside it.
+        assertTrue(ScreenLogic.labelMatches(screen(title), "설치").isEmpty());
+        // Short row text containing the label still matches.
+        assertEquals(1, ScreenLogic.labelMatches(
+                screen(item("내 파일 앱", 400, 600)), "내 파일").size());
+    }
+
+    @Test
+    public void screenStateClassification() {
+        assertEquals("off", ScreenLogic.classifyScreenState(false, true, false));
+        assertEquals("locked", ScreenLogic.classifyScreenState(true, true, true));
+        assertEquals("no_window", ScreenLogic.classifyScreenState(true, false, false));
+        assertEquals("on", ScreenLogic.classifyScreenState(true, false, true));
+    }
 }

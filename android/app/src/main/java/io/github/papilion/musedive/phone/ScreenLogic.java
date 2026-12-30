@@ -403,7 +403,14 @@ public final class ScreenLogic {
         return Math.hypot(dx, dy) <= SAME_Y || (overlap && Math.abs(dy) <= SAME_Y);
     }
 
-    /** Items that spell one of the labels out, one per place, in reading order. */
+    /** Clickable/editable first, then the shortest text: a button beats a title. */
+    private static void rankForTap(List<Item> hits) {
+        hits.sort(Comparator
+                .comparingInt((Item i) -> i.clickable || i.editable ? 0 : 1)
+                .thenComparingInt(i -> i.foldedText().length()));
+    }
+
+    /** Items that spell one of the labels out, one per place, tap-ranked. */
     public static List<Item> exactMatches(Snapshot screen, List<String> labels) {
         Set<String> wanted = folded(labels);
         List<Item> hits = new ArrayList<>();
@@ -412,7 +419,9 @@ public final class ScreenLogic {
             if (!folded.isEmpty() && (wanted.contains(folded)
                     || wanted.contains(withoutEdgeSymbols(folded)))) hits.add(item);
         }
-        return distinctSightings(hits, screen.width, screen.height);
+        List<Item> out = distinctSightings(hits, screen.width, screen.height);
+        rankForTap(out);
+        return out;
     }
 
     /**
@@ -427,9 +436,19 @@ public final class ScreenLogic {
         List<Item> hits = new ArrayList<>();
         if (wanted.isEmpty()) return hits;
         for (Item item : screen.items) {
-            if (item.foldedText().contains(wanted)) hits.add(item);
+            String folded = item.foldedText();
+            if (!folded.contains(wanted)) continue;
+            // A long non-clickable sentence containing the word is a
+            // title ("앱을 설치하시겠습니까?" for label 설치, measured
+            // 2026-12-30), not the button: tapping it does nothing and
+            // hides the real target. Short row text still matches.
+            if (!item.clickable && !item.editable
+                    && folded.length() > wanted.length() * 2 + 6) continue;
+            hits.add(item);
         }
-        return distinctSightings(hits, screen.width, screen.height);
+        List<Item> out = distinctSightings(hits, screen.width, screen.height);
+        rankForTap(out);
+        return out;
     }
 
     /** Where a plan may click: clear of the status bar and the navigation bar. */
@@ -548,6 +567,15 @@ public final class ScreenLogic {
         if (!clickAvailable) return TapMethod.GESTURE;
         if (attempt % 2 == 0) return first;
         return first == TapMethod.CLICK ? TapMethod.GESTURE : TapMethod.CLICK;
+    }
+
+    /** Screen state for honest reporting: off / locked / no_window / on. */
+    public static String classifyScreenState(boolean interactive, boolean keyguardLocked,
+                                             boolean hasWindow) {
+        if (!interactive) return "off";
+        if (keyguardLocked) return "locked";
+        if (!hasWindow) return "no_window";
+        return "on";
     }
 
     /** Same label still at (nearly) the same place: the tap target did not move or vanish. */
