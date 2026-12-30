@@ -272,14 +272,22 @@ public final class PhoneController implements CommandHandler {
     private Map<String, Object> captureScreen(MuseDiveAccessibilityService service, Map<String, Object> p) {
         boolean includeImage = Json.bool(p, "include_image", true);
         boolean upload = Json.bool(p, "upload", true);
-        MuseDiveAccessibilityService.Settled rested = service.settle(null, 1500, true);
+        MuseDiveAccessibilityService.Settled rested = service.settle(null, 900, true);
         ScreenLogic.Snapshot screen = rested.screen;
-        if (screen == null) return fail("there is no window to read right now; try again");
+        if (screen == null) {
+            String state = service.screenState();
+            Map<String, Object> payload = Json.obj("screen_state", state);
+            return Json.obj("ok", false, "payload", payload, "error",
+                    "off".equals(state) ? "the screen is off"
+                    : "locked".equals(state) ? "the screen is locked"
+                    : "there is no window to read right now; try again");
+        }
         Map<String, Object> payload = Json.obj(
                 "width", screen.width,
                 "height", screen.height,
                 "coordinate_unit", "display_pixels",
                 "foreground_package", screen.packageName,
+                "screen_state", service.screenState(),
                 "keyboard_visible", service.imeVisible(),
                 "settled", rested.settled,
                 "texts", formatTexts(screen));
@@ -461,7 +469,8 @@ public final class PhoneController implements CommandHandler {
             return fail("phone.tap requires x and y, or label");
         }
 
-        boolean retryable = !focus && !doubleTap && longPressMs < 100 && before != null;
+        boolean retryable = !focus && !doubleTap && before != null;
+        java.util.Set<String> triedTargets = new java.util.HashSet<>();
         Double waitS = Json.has(p, "wait_s") ? Json.num(p, "wait_s", 0) : null;
         MuseDiveAccessibilityService.TapResult result = null;
         List<String> sequence = new ArrayList<>();
@@ -478,20 +487,27 @@ public final class PhoneController implements CommandHandler {
                         : ScreenLogic.tapMethodForAttempt(firstMethod, attempt, clickAvailable);
                 MuseDiveAccessibilityService.TapResult clicked = null;
                 if (method == ScreenLogic.TapMethod.CLICK) {
-                    clicked = byLabel ? service.clickEntry(entry)
-                            : service.clickPoint(pointX, pointY);
+                    // Exclude targets that already took an action with
+                    // no effect: retrying the same container is how a
+                    // coordinate tap stayed dead for 3 attempts while
+                    // the label tap (different node) worked.
+                    clicked = longPressMs >= 100
+                            ? (byLabel ? service.longClickEntry(entry, triedTargets)
+                                    : service.longClickPoint(pointX, pointY, triedTargets))
+                            : (byLabel ? service.clickEntry(entry, triedTargets)
+                                    : service.clickPoint(pointX, pointY, triedTargets));
                     if (clicked == null) {
-                        // No ancestor takes the click (or all refused):
-                        // the gesture is this attempt, and later attempts
-                        // stay gestures.
                         clickAvailable = false;
                         method = ScreenLogic.TapMethod.GESTURE;
                     }
                 }
                 result = clicked != null ? clicked
-                        : service.gesturePoint(pointX, pointY, false, 0);
+                        : service.gesturePoint(pointX, pointY, false, longPressMs);
+                if (result != null && result.targetKey != null) {
+                    triedTargets.add(result.targetKey);
+                }
                 if (attempt == 0) {
-                    firstMethod = "click".equals(result.how)
+                    firstMethod = result.how != null && result.how.contains("click")
                             ? ScreenLogic.TapMethod.CLICK : ScreenLogic.TapMethod.GESTURE;
                 }
             }
@@ -506,8 +522,8 @@ public final class PhoneController implements CommandHandler {
                 Waits.sleep(Math.round(Math.max(0.1, Math.min(5.0, waitS)) * 1000));
                 rested = service.settle(null, 400, true);
             } else {
-                rested = service.settle(before, 1200, false,
-                        MuseDiveAccessibilityService.QUIET_MS, 450);
+                rested = service.settle(before, 900, false,
+                        MuseDiveAccessibilityService.QUIET_MS, 300);
             }
             if (!rested.settled || rested.screen == null) break;
             if (ScreenLogic.tapEffectSeen(before, rested.screen, targetItem)) break;
@@ -531,7 +547,29 @@ public final class PhoneController implements CommandHandler {
             }
         }
         if (result == null || !result.ok) {
-            return fail("tap failed: " + (result == null ? "no attempt" : result.error));
+            // A cancelled/timed-out gesture may still have landed (app
+            // opened while reporting refused, 2026-12-30): verify on
+            // the settled screen before declaring failure. No effect
+            // seen stays a failure — never a false success.
+            if (result != null && before != null && AppState.isArmed()) {
+                MuseDiveAccessibilityService.Settled rested = service.settle(
+                        before, 900, false, MuseDiveAccessibilityService.QUIET_MS, 300);
+                if (rested.screen != null
+                        && (ScreenLogic.tapEffectSeen(before, rested.screen, targetItem)
+                        || (before.packageName != null && rested.screen.packageName != null
+                                && !before.packageName.equals(rested.screen.packageName)))) {
+                    Map<String, Object> fields = Json.obj(
+                            "tapped_x", (int) Math.round(pointX),
+                            "tapped_y", (int) Math.round(pointY),
+                            "tapped_how", "gesture_cancelled_but_effect",
+                            "gesture_outcome", result.error,
+                            "tap_attempts", sequence.size() + 1,
+                            "tap_sequence", String.join(">", sequence));
+                    return actionResult(service, before, null, true, fields, null);
+                }
+            }
+            return fail("tap failed: " + (result == null ? "no attempt" : result.error)
+                    + " (screen_state=" + service.screenState() + ")");
         }
         int[] size = service.displaySize();
         Map<String, Object> fields = Json.obj("tapped_x", result.x, "tapped_y", result.y,

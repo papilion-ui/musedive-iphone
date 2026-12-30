@@ -447,6 +447,7 @@ public final class PlanExecutor {
         List<String> sequence = new ArrayList<>();
         ScreenLogic.TapMethod firstMethod = null;
         boolean clickAvailable = true;
+        java.util.Set<String> triedTargets = new java.util.HashSet<>();
         ScreenLogic.Item target = found.item;
         for (int attempt = 0; attempt < 3; attempt++) {
             check();
@@ -455,8 +456,8 @@ public final class PlanExecutor {
                     : ScreenLogic.tapMethodForAttempt(firstMethod, attempt, clickAvailable);
             MuseDiveAccessibilityService.TapResult clicked = null;
             if (method == ScreenLogic.TapMethod.CLICK) {
-                clicked = entry != null ? service.clickEntry(entry)
-                        : service.clickPoint(target.x, target.y);
+                clicked = entry != null ? service.clickEntry(entry, triedTargets)
+                        : service.clickPoint(target.x, target.y, triedTargets);
                 if (clicked == null) {
                     clickAvailable = false;
                     method = ScreenLogic.TapMethod.GESTURE;
@@ -464,7 +465,20 @@ public final class PlanExecutor {
             }
             result = clicked != null ? clicked
                     : service.gesturePoint(target.x, target.y, false, 0);
-            if (!result.ok) break;
+            if (result.targetKey != null) triedTargets.add(result.targetKey);
+            if (!result.ok) {
+                // Cancelled gesture that still landed: verify, don't fail.
+                MuseDiveAccessibilityService.Settled rested = service.settle(
+                        found.screen, 900, false,
+                        MuseDiveAccessibilityService.QUIET_MS, 300);
+                if (rested.screen != null && ScreenLogic.tapEffectSeen(
+                        found.screen, rested.screen, target)) {
+                    sequence.add("gesture_cancelled_but_effect");
+                    result = new MuseDiveAccessibilityService.TapResult(
+                            true, target.x, target.y, "gesture_cancelled_but_effect", null);
+                }
+                break;
+            }
             sequence.add(result.how);
             if (attempt == 0) {
                 firstMethod = "click".equals(result.how)
@@ -472,8 +486,8 @@ public final class PlanExecutor {
             }
             if (attempt == 2) break;
             MuseDiveAccessibilityService.Settled rested = service.settle(
-                    found.screen, 1200, false,
-                    MuseDiveAccessibilityService.QUIET_MS, 450);
+                    found.screen, 900, false,
+                    MuseDiveAccessibilityService.QUIET_MS, 300);
             if (!rested.settled || rested.screen == null) break;
             if (ScreenLogic.tapEffectSeen(found.screen, rested.screen, target)) break;
             if (found.screen.packageName != null && rested.screen.packageName != null
@@ -620,7 +634,11 @@ public final class PlanExecutor {
             check();
             if (service().hasReadableRoot()) screen = service().snapshot();
         }
-        if (screen == null) throw new Stop("captureLost");
+        if (screen == null) {
+            String state = service().screenState();
+            throw new Stop("off".equals(state) ? "screenOff"
+                    : "locked".equals(state) ? "screenLocked" : "captureLost");
+        }
         return screen;
     }
 
@@ -635,7 +653,7 @@ public final class PlanExecutor {
             // already settled, and the full 2.5 s wait was pure loss in
             // every v0.3.13 labelNotFound (9.5-10.6 s TAP steps). The
             // search scrolls below also give a slow label time to load.
-            ScreenLogic.Snapshot waited = comesToShow(1000,
+            ScreenLogic.Snapshot waited = comesToShow(700,
                     screen -> !ScreenLogic.exactMatches(screen, labels).isEmpty());
             if (waited != null) first = waited;
         }
@@ -1042,7 +1060,12 @@ public final class PlanExecutor {
         String firstPackage = service.foregroundPackage();
         check();
         long homeStart = System.currentTimeMillis();
-        if (!service.home()) throw new Stop(AppState.isArmed() ? "homeNotReached" : "cancelled");
+        if (!service.home()) {
+            Waits.sleep(200);
+            if (!service.home()) {
+                throw new Stop(AppState.isArmed() ? "homeNotReached" : "cancelled");
+            }
+        }
         // Event-woken foreground poll instead of full-tree snapshot
         // polling through the launcher transition, same as OPEN. The
         // 25 ms timeout is only the fallback for an arrival that
@@ -1053,11 +1076,15 @@ public final class PlanExecutor {
         while (true) {
             check();
             long now = System.currentTimeMillis();
+            String frontNow = now - lastFrontCheck >= 25
+                    ? service.foregroundPackage() : null;
             boolean arrived = home == null
                     ? !java.util.Objects.equals(service.foregroundPackage(), firstPackage)
                     : service.windowEventArrived(home, homeStart - 250)
-                            || (now - lastFrontCheck >= 25
-                                    && service.isPackageInFront(home));
+                            || (frontNow != null && (service.isPackageInFront(home)
+                                    // Secure-folder/other launcher than the
+                                    // resolved home package still is home.
+                                    || frontNow.contains("launcher")));
             if (now - lastFrontCheck >= 25) lastFrontCheck = now;
             if (arrived) break;
             if (now >= until) throw new Stop("homeNotReached");
