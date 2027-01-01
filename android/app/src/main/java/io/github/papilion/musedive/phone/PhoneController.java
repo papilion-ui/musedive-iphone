@@ -272,7 +272,10 @@ public final class PhoneController implements CommandHandler {
     private Map<String, Object> captureScreen(MuseDiveAccessibilityService service, Map<String, Object> p) {
         boolean includeImage = Json.bool(p, "include_image", true);
         boolean upload = Json.bool(p, "upload", true);
-        MuseDiveAccessibilityService.Settled rested = service.settle(null, 900, true);
+        // A longer quiet window for a read whose coordinates the
+        // caller will tap: 40 ms called a still-drifting list
+        // settled and its y moved between calls (2027-01-01).
+        MuseDiveAccessibilityService.Settled rested = service.settle(null, 1500, true, 120, 300);
         ScreenLogic.Snapshot screen = rested.screen;
         if (screen == null) {
             String state = service.screenState();
@@ -291,6 +294,7 @@ public final class PhoneController implements CommandHandler {
                 "keyboard_visible", service.imeVisible(),
                 "settled", rested.settled,
                 "texts", formatTexts(screen));
+        if (rested.movedPx != null) payload.put("settle_moved_px", rested.movedPx);
         if (includeImage || upload) {
             MuseDiveAccessibilityService.Shot shot = service.screenshot(
                     Json.integer(p, "max_dimension", MAX_IMAGE_DIMENSION), Json.num(p, "quality", 0.62));
@@ -424,6 +428,7 @@ public final class PhoneController implements CommandHandler {
         boolean doubleTap = Json.bool(p, "double", false);
         long longPressMs = Json.has(p, "long_press_ms") ? Json.integer(p, "long_press_ms", 0) : 0;
         ScreenLogic.Snapshot before = focus ? null : service.snapshot();
+        boolean snappedToRow = false;
         boolean keyboardBefore = service.imeVisible();
         MuseDiveAccessibilityService.Entry entry = null;
         ScreenLogic.Item targetItem = null;
@@ -465,6 +470,28 @@ public final class PhoneController implements CommandHandler {
         } else if (Json.has(p, "x") && Json.has(p, "y")) {
             pointX = Json.num(p, "x", 0);
             pointY = Json.num(p, "y", 0);
+            if (!focus && !doubleTap) {
+                // Let a drifting list come to rest, then snap the
+                // screenshot coordinate to the row it now falls in
+                // and tap that row's node: a stale point on a
+                // shifted switch row gestured at nothing the tree
+                // could click (2027-01-01).
+                MuseDiveAccessibilityService.Settled rested =
+                        service.settle(null, 1200, true, 100, 300);
+                if (rested.screen != null) {
+                    before = rested.screen;
+                    ScreenLogic.Item row = ScreenLogic.snapPointToRow(
+                            (int) Math.round(pointX), (int) Math.round(pointY),
+                            rested.screen.items, rested.screen.height);
+                    if (row != null) {
+                        entry = service.entryFor(row);
+                        targetItem = row;
+                        pointX = row.x;
+                        pointY = row.y;
+                        snappedToRow = true;
+                    }
+                }
+            }
         } else {
             return fail("phone.tap requires x and y, or label");
         }
@@ -492,9 +519,9 @@ public final class PhoneController implements CommandHandler {
                     // coordinate tap stayed dead for 3 attempts while
                     // the label tap (different node) worked.
                     clicked = longPressMs >= 100
-                            ? (byLabel ? service.longClickEntry(entry, triedTargets)
+                            ? (entry != null ? service.longClickEntry(entry, triedTargets)
                                     : service.longClickPoint(pointX, pointY, triedTargets))
-                            : (byLabel ? service.clickEntry(entry, triedTargets)
+                            : (entry != null ? service.clickEntry(entry, triedTargets)
                                     : service.clickPoint(pointX, pointY, triedTargets));
                     if (clicked == null) {
                         clickAvailable = false;
@@ -577,6 +604,8 @@ public final class PhoneController implements CommandHandler {
                 "tap_attempts", sequence.size(),
                 "tap_sequence", String.join(">", sequence));
         if (result.ancestorDepth >= 0) fields.put("ancestor_depth", result.ancestorDepth);
+        if (snappedToRow) fields.put("snapped_to_row", true);
+        fields.put("tap_diag", MuseDiveAccessibilityService.lastPointDiag());
         if (focus) {
             service.settle(null, 1200, true);
             return Json.obj("ok", true, "payload", fields);

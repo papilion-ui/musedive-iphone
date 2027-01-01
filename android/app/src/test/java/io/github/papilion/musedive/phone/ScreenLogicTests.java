@@ -512,4 +512,39 @@ public class ScreenLogicTests {
         assertEquals("no_window", ScreenLogic.classifyScreenState(true, false, false));
         assertEquals("on", ScreenLogic.classifyScreenState(true, false, true));
     }
+
+    @Test
+    public void switchRowTitleSynthesis() {
+        // Samsung developer-options switch row: the row node is
+        // checkable with no text, title/summary are child texts.
+        ScreenLogic.Item row = new ScreenLogic.Item("", 540, 1150, 1080, 220,
+                true, false, false, true, true, false, false, false, false, null);
+        ScreenLogic.Item title = item("무선 디버깅", 400, 1100);
+        ScreenLogic.Item summary = item("Wi-Fi를 통해 디버깅", 400, 1200);
+        ScreenLogic.Item other = item("USB 디버깅", 400, 1400);
+        assertTrue(ScreenLogic.plausibleRowSynthesis(1080, 220, 1080, 2400, true, true));
+        assertFalse(ScreenLogic.plausibleRowSynthesis(1080, 2300, 1080, 2400, true, true));
+        assertFalse(ScreenLogic.plausibleRowSynthesis(1080, 220, 1080, 2400, false, false));
+        assertEquals("무선 디버깅", ScreenLogic.rowTitleCandidate(
+                row, Arrays.asList(summary, other, title)).text);
+        // A clickable child is its own control, not the row title.
+        ScreenLogic.Item button = new ScreenLogic.Item("켜기", 900, 1100, 160, 80,
+                true, false, false, true, false, false, false, false, false, null);
+        assertEquals("무선 디버깅", ScreenLogic.rowTitleCandidate(
+                row, Arrays.asList(button, title)).text);
+        assertEquals(null, ScreenLogic.rowTitleCandidate(row, Arrays.asList(other)));
+    }
+
+    @Test
+    public void snapPointToRow() {
+        ScreenLogic.Item row = new ScreenLogic.Item("무선 디버깅", 540, 1150, 1080, 220,
+                true, false, false, true, true, false, false, false, false, null);
+        ScreenLogic.Item page = new ScreenLogic.Item("개발자 옵션", 540, 1200, 1080, 2400,
+                true, false, false, true, false, false, false, false, false, null);
+        assertEquals(row, ScreenLogic.snapPointToRow(400, 1150, Arrays.asList(page, row), 2400));
+        assertEquals(null, ScreenLogic.snapPointToRow(400, 200, Arrays.asList(page, row), 2400));
+        // Plain text is not snapped to; the coordinate stands.
+        assertEquals(null, ScreenLogic.snapPointToRow(400, 600,
+                Arrays.asList(item("설명", 400, 600)), 2400));
+    }
 }
