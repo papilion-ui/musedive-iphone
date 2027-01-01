@@ -569,6 +569,71 @@ public final class ScreenLogic {
         return first == TapMethod.CLICK ? TapMethod.GESTURE : TapMethod.CLICK;
     }
 
+    /**
+     * Whether an empty-text clickable/checkable node is a plausible
+     * preference row whose title lives in a child (Samsung Settings
+     * switch rows, measured 2027-01-01: USB/무선 디버깅 title and
+     * summary never reached texts, so label tap said labelNotFound
+     * and a coordinate tap found no clickable ancestor). The row
+     * itself carries no text; its title child may be marked not
+     * important for accessibility. A full-window container is not a
+     * row, and a node that is neither clickable nor checkable has
+     * no action for a synthesized label to take.
+     */
+    public static boolean plausibleRowSynthesis(int w, int h, int screenW, int screenH,
+                                                boolean clickable, boolean checkable) {
+        if (!clickable && !checkable) return false;
+        if (w <= 0 || h <= 0) return false;
+        if (screenW <= 0 || screenH <= 0) return true;
+        return w < screenW * 0.98 || h < screenH * 0.30;
+    }
+
+    /**
+     * The title text inside a row's bounds: the topmost, then
+     * leftmost, non-empty text item whose centre sits in the row
+     * and which is smaller than the row (the row's own synthesized
+     * item must not title itself). Clickable/editable children are
+     * controls of their own, not the row's title. Null when the
+     * row shows no title text at all.
+     */
+    public static Item rowTitleCandidate(Item row, List<Item> items) {
+        Item best = null;
+        long rowArea = (long) row.w * row.h;
+        for (Item i : items) {
+            if (i == row || i.text.trim().isEmpty()) continue;
+            if (i.clickable || i.editable) continue;
+            if (i.x < row.left() || i.x >= row.right()
+                    || i.y < row.top() || i.y >= row.bottom()) continue;
+            if ((long) i.w * i.h >= rowArea) continue;
+            if (best == null || i.top() < best.top()
+                    || (i.top() == best.top() && i.left() < best.left())) best = i;
+        }
+        return best;
+    }
+
+    /**
+     * The list row a coordinate point falls in, for snapping a
+     * screenshot coordinate to the row's current centre: the
+     * smallest clickable/checkable item containing the point whose
+     * height is row-like (not a page container). Null when the
+     * point is not in such a row — the coordinate then stands as
+     * given. A list that shifted between screenshot and tap
+     * (measured 2027-01-01, developer options) otherwise lands
+     * the gesture on whatever row slid under the stale point.
+     */
+    public static Item snapPointToRow(int x, int y, List<Item> items, int screenH) {
+        Item best = null;
+        long bestArea = Long.MAX_VALUE;
+        for (Item i : items) {
+            if (!i.clickable && !i.checkable) continue;
+            if (screenH > 0 && i.h > screenH * 0.18) continue;
+            if (x < i.left() || x >= i.right() || y < i.top() || y >= i.bottom()) continue;
+            long area = (long) i.w * i.h;
+            if (area < bestArea) { bestArea = area; best = i; }
+        }
+        return best;
+    }
+
     /** Screen state for honest reporting: off / locked / no_window / on. */
     public static String classifyScreenState(boolean interactive, boolean keyguardLocked,
                                              boolean hasWindow) {

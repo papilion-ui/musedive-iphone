@@ -82,7 +82,11 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
         if (info != null) {
             info.notificationTimeout = 0;
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                    | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                    | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                    // Samsung Settings switch rows mark their title/
+                    // summary not important for accessibility; without
+                    // this they never reach the tree (2027-01-01).
+                    | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             setServiceInfo(info);
         }
         // Warm the launcher-app cache off the critical path. The scan
@@ -246,6 +250,7 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
 
     private List<Entry> entries(AccessibilityNodeInfo root) {
         List<Entry> out = new ArrayList<>();
+        List<Entry> rowCandidates = new ArrayList<>();
         if (root == null) return out;
         int[] size = displaySize();
         Deque<Object[]> stack = new ArrayDeque<>();
@@ -258,13 +263,60 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
             seen++;
             if (node.isVisibleToUser()) {
                 ScreenLogic.Item item = itemOf(node, size);
-                if (item != null) out.add(new Entry(item, node));
+                if (item != null) {
+                    out.add(new Entry(item, node));
+                } else if (node.isEnabled()
+                        && (node.isClickable() || node.isCheckable())) {
+                    // Empty-text row (a switch preference): keep it as
+                    // a candidate for title synthesis below instead
+                    // of dropping the row from the screen entirely.
+                    Rect b = new Rect();
+                    node.getBoundsInScreen(b);
+                    if (b.width() > 0 && b.height() > 0
+                            && b.right > 0 && b.bottom > 0
+                            && b.left < size[0] && b.top < size[1]
+                            && ScreenLogic.plausibleRowSynthesis(
+                                    b.width(), b.height(), size[0], size[1],
+                                    node.isClickable(), node.isCheckable())) {
+                        rowCandidates.add(new Entry(new ScreenLogic.Item(
+                                "", b.centerX(), b.centerY(), b.width(), b.height(),
+                                node.isClickable() || node.isLongClickable(), false,
+                                node.isFocused(), true, node.isCheckable(),
+                                node.isChecked(), node.isSelected(), node.isScrollable(),
+                                false, null), node));
+                    }
+                }
             }
             if (depth >= MAX_DEPTH) continue;
             for (int i = node.getChildCount() - 1; i >= 0; i--) {
                 AccessibilityNodeInfo child = node.getChild(i);
                 if (child != null) stack.push(new Object[]{child, depth + 1});
             }
+        }
+        // Synthesize a labelled item for each empty-text row from
+        // its title child, smallest row first so a nested row wins
+        // over its container in distinctSightings. The entry node
+        // is the row itself, so a label tap ACTION_CLICKs the row
+        // (detail entry for 무선 디버깅, toggle for a plain switch)
+        // instead of gesturing at the title text.
+        if (!rowCandidates.isEmpty()) {
+            List<ScreenLogic.Item> texts = new ArrayList<>();
+            for (Entry e : out) texts.add(e.item);
+            rowCandidates.sort((a, b) -> Long.compare(
+                    (long) a.item.w * a.item.h, (long) b.item.w * b.item.h));
+            List<Entry> synthesized = new ArrayList<>();
+            for (Entry row : rowCandidates) {
+                ScreenLogic.Item title = ScreenLogic.rowTitleCandidate(row.item, texts);
+                if (title == null) continue;
+                ScreenLogic.Item item = new ScreenLogic.Item(
+                        title.text, row.item.x, row.item.y, row.item.w, row.item.h,
+                        row.item.clickable, false, row.item.focused, true,
+                        row.item.checkable, row.item.checked, row.item.selected,
+                        row.item.scrollable, false,
+                        row.item.viewId != null ? row.item.viewId : title.viewId);
+                synthesized.add(new Entry(item, row.node));
+            }
+            out.addAll(0, synthesized);
         }
         return out;
     }
@@ -624,7 +676,14 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
     public static final class Settled {
         public final ScreenLogic.Snapshot screen;
         public final boolean settled;
-        Settled(ScreenLogic.Snapshot screen, boolean settled) { this.screen = screen; this.settled = settled; }
+        /** Median content displacement first->last snapshot, or null. */
+        public final Integer movedPx;
+        Settled(ScreenLogic.Snapshot screen, boolean settled) {
+            this(screen, settled, null);
+        }
+        Settled(ScreenLogic.Snapshot screen, boolean settled, Integer movedPx) {
+            this.screen = screen; this.settled = settled; this.movedPx = movedPx;
+        }
     }
 
     /**
@@ -663,6 +722,7 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
         long start = System.currentTimeMillis();
         String beforePrint = before == null ? null : before.fingerprint();
         ScreenLogic.Snapshot latest = snapshot();
+        ScreenLogic.Snapshot first = latest;
         String print = latest == null ? null : latest.fingerprint();
         long quietSince = start;
         long lastSnapshotAt = System.currentTimeMillis();
@@ -678,27 +738,27 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
             boolean changed = alreadyWaited || beforePrint == null
                     || (print != null && !print.equals(beforePrint));
             long ready = changed ? quietSince + quietMs : start + firstChangeMs;
-            if (now >= start + capMs) return new Settled(latest, false);
+            if (now >= start + capMs) return new Settled(latest, false, ScreenLogic.medianVerticalDisplacement(first, latest));
             if (latest != null && now >= ready) {
-                if (lastSnapshotAt >= ready) return new Settled(latest, true);
+                if (lastSnapshotAt >= ready) return new Settled(latest, true, ScreenLogic.medianVerticalDisplacement(first, latest));
                 // Fresh, never cache: this is the silent-change check.
                 ScreenLogic.Snapshot verify = snapshotFresh();
                 lastSnapshotAt = System.currentTimeMillis();
-                if (verify == null) return new Settled(latest, true);
+                if (verify == null) return new Settled(latest, true, ScreenLogic.medianVerticalDisplacement(first, latest));
                 String verifyPrint = verify.fingerprint();
-                if (verifyPrint.equals(print)) return new Settled(verify, true);
+                if (verifyPrint.equals(print)) return new Settled(verify, true, ScreenLogic.medianVerticalDisplacement(first, verify));
                 print = verifyPrint;
                 latest = verify;
                 quietSince = lastSnapshotAt;
                 continue;
             }
-            if (!AppState.isArmed()) return new Settled(latest, false);
+            if (!AppState.isArmed()) return new Settled(latest, false, ScreenLogic.medianVerticalDisplacement(first, latest));
             long mark = lastEventAt;
             long waitMs = Math.max(1, Math.min(50,
                     Math.min(ready, start + capMs) - now));
             if (!waitForEventSince(mark, waitMs)) {
                 if (Thread.currentThread().isInterrupted()) {
-                    return new Settled(latest, false);
+                    return new Settled(latest, false, ScreenLogic.medianVerticalDisplacement(first, latest));
                 }
                 continue; // silent interval: ready/cap checks above decide
             }
@@ -784,6 +844,10 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
     private static Path point(float x, float y) {
         Path path = new Path();
         path.moveTo(x, y);
+        // A moveTo-only path can be dropped as a zero-length stroke
+        // by some input pipelines; an explicit segment to the same
+        // point is the tap shape the platform examples use.
+        path.lineTo(x, y);
         return path;
     }
 
@@ -896,6 +960,10 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    /** Last coordinate hit-test outcome, for tap_diag. No screen text. */
+    private static volatile String lastPointDiag = "never hit-tested";
+    public static String lastPointDiag() { return lastPointDiag; }
+
     private TapResult pointAction(double rawX, double rawY, boolean longClick,
                                   java.util.Set<String> excludeKeys) {
         if (!AppState.isArmed()) return null;
@@ -944,16 +1012,41 @@ public class MuseDiveAccessibilityService extends AccessibilityService {
                     (long) rb.width() * rb.height());
         });
         int triedCount = 0;
+        int refused = 0;
         for (ClickTarget target : targets) {
             if (triedCount++ >= 12) break;
             TapIndicator.show(this, x, y, foregroundPackage());
             int action = longClick ? AccessibilityNodeInfo.ACTION_LONG_CLICK
                     : AccessibilityNodeInfo.ACTION_CLICK;
             if (target.node.performAction(action)) {
+                lastPointDiag = "point=" + x + "," + y + " candidates=" + candidates.size()
+                        + " targets=" + targets.size() + " refused=" + refused
+                        + " hit=" + targetKey(target.node);
                 return new TapResult(true, x, y, longClick ? "long_click" : "click",
                         null, target.depth, targetKey(target.node));
             }
+            refused++;
         }
+        // No clickable ancestor took the action: record why, so a
+        // gesture-only tap on a switch row is diagnosable from the
+        // result instead of guess-patched (2027-01-01).
+        String smallest = "-";
+        long smallestArea = Long.MAX_VALUE;
+        for (AccessibilityNodeInfo candidate : candidates) {
+            Rect b = new Rect();
+            candidate.getBoundsInScreen(b);
+            long area = (long) b.width() * b.height();
+            if (area < smallestArea) {
+                smallestArea = area;
+                smallest = targetKey(candidate)
+                        + " clickable=" + candidate.isClickable()
+                        + " checkable=" + candidate.isCheckable()
+                        + " enabled=" + candidate.isEnabled();
+            }
+        }
+        lastPointDiag = "point=" + x + "," + y + " candidates=" + candidates.size()
+                + " targets=" + targets.size() + " refused=" + refused
+                + " smallest=" + smallest;
         return null;
     }
 
