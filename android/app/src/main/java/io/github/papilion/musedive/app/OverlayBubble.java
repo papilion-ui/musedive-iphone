@@ -35,9 +35,9 @@ import java.util.Map;
  *       state is readable without opening the app; no panel. Tap and long
  *       press are the whole interface; everything else lives in the app and
  *       the persistent notification.
- *   <li>Dragged anywhere, and on release it snaps to the nearer side edge, so
- *       it does not end up parked over the middle of a screen. The place is
- *       remembered across runs.
+ *   <li>Dragged anywhere, and on release it stays exactly where it was
+ *       dropped (only clamped so the whole window remains on screen) —
+ *       no edge snapping. The place is remembered across runs.
  *   <li>{@link #setTouchThrough(boolean)} makes it display-only and dims it,
  *       for while Muse is operating the phone: the avatar still shows the
  *       state, but no tap - the user's or an injected one - can land on it,
@@ -650,9 +650,11 @@ public final class OverlayBubble {
             y = s[1] / 3;
         }
         // The screen may have changed since (rotation, fold, another display):
-        // re-snap and clamp instead of trusting the saved numbers.
-        params.x = snapX(x, size, s[0], margin);
-        params.y = clamp(y, size, s[1], margin);
+        // clamp the saved free position onto this screen, never re-snap it
+        // to an edge.
+        int[] pos = releasedPosition(x, y, params.width, params.height, s[0], s[1]);
+        params.x = pos[0];
+        params.y = pos[1];
     }
 
     private void save() {
@@ -660,10 +662,18 @@ public final class OverlayBubble {
                 .putInt("x", params.x).putInt("y", params.y).apply();
     }
 
-    /** Nearer side edge, inside the margin. Pure, so it is unit-tested. */
-    static int snapX(int x, int size, int screenWidth, int margin) {
-        int right = Math.max(margin, screenWidth - size - margin);
-        return (x + size / 2 <= screenWidth / 2) ? Math.min(margin, right) : right;
+    /**
+     * Where a released (or restored) bubble rests: exactly where it was
+     * dropped, clamped only so the whole window stays on screen. No edge
+     * snapping and no margin — the middle of the screen is a valid place
+     * if that is where the user left it. Pure, so it is unit-tested.
+     */
+    static int[] releasedPosition(int x, int y, int width, int height,
+                                  int screenWidth, int screenHeight) {
+        return new int[] {
+                clamp(x, width, screenWidth, 0),
+                clamp(y, height, screenHeight, 0)
+        };
     }
 
     /** Keep the whole bubble on screen, inside the margin where there is room. */
@@ -690,6 +700,21 @@ public final class OverlayBubble {
             root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             actions.onLongPress();
         };
+
+        /** Stay where dropped (clamped on screen only) and remember it. */
+        private void settleFree() {
+            int[] s = screen();
+            int[] pos = releasedPosition(params.x, params.y,
+                    params.width, params.height, s[0], s[1]);
+            params.x = pos[0];
+            params.y = pos[1];
+            try {
+                windows.updateViewLayout(root, params);
+            } catch (RuntimeException ignored) {
+                // Torn down mid-drag; hide() state already says so.
+            }
+            save();
+        }
 
         @Override public boolean onTouch(android.view.View v, MotionEvent e) {
             switch (e.getActionMasked()) {
@@ -725,16 +750,7 @@ public final class OverlayBubble {
                     main.removeCallbacks(longPress);
                     if (longFired) return true;
                     if (dragging) {
-                        int[] s = screen();
-                        int margin = Ui.dp(ctx, MARGIN_DP);
-                        params.x = snapX(params.x, params.width, s[0], margin);
-                        params.y = clamp(params.y, params.height, s[1], margin);
-                        try {
-                            windows.updateViewLayout(root, params);
-                        } catch (RuntimeException ignored) {
-                            // As above.
-                        }
-                        save();
+                        settleFree();
                     } else {
                         v.performClick();
                         actions.onTap();
@@ -742,6 +758,10 @@ public final class OverlayBubble {
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     main.removeCallbacks(longPress);
+                    // A cancelled drag still leaves the bubble where the
+                    // finger last had it; keep and remember that place
+                    // instead of jumping back or to an edge.
+                    if (dragging && !longFired) settleFree();
                     return true;
                 default:
                     return false;
